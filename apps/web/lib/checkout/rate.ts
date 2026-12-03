@@ -12,7 +12,9 @@
  *
  * No fallback to another source. A quote at a different exchange's rate is a
  * different price, and the shopper is about to lock money against it, so a
- * dead feed fails the quote instead.
+ * dead feed fails the quote instead. A previous answer from this same source
+ * is not another source: when the live call fails, that cached rate is used
+ * even after the TTL. An empty cache still fails closed.
  */
 import { RATE_MIN, RATE_MAX } from '@changuito/mcp/fx';
 
@@ -48,10 +50,15 @@ export async function quoteRate(opts: { override?: number; fetchImpl?: typeof fe
     return { arsPerUsd: opts.override, source: 'ARS_PER_USD', fetchedAt: now };
   }
   if (cached && now - cached.fetchedAt < TTL_MS) return cached;
-  const res = await (opts.fetchImpl ?? fetch)(RATE_SOURCE, { headers: { accept: 'application/json' } });
-  if (!res.ok) throw new Error(`dolarapi answered ${res.status}`);
-  const rate = pickBeloUsdc(await res.json());
-  if (rate === undefined) throw new Error('dolarapi has no usable belo USDC quote');
-  cached = { arsPerUsd: rate, source: RATE_LABEL, fetchedAt: now };
-  return cached;
+  try {
+    const res = await (opts.fetchImpl ?? fetch)(RATE_SOURCE, { headers: { accept: 'application/json' } });
+    if (!res.ok) throw new Error(`dolarapi answered ${res.status}`);
+    const rate = pickBeloUsdc(await res.json());
+    if (rate === undefined) throw new Error('dolarapi has no usable belo USDC quote');
+    cached = { arsPerUsd: rate, source: RATE_LABEL, fetchedAt: now };
+    return cached;
+  } catch (err) {
+    if (cached) return cached;
+    throw err;
+  }
 }
