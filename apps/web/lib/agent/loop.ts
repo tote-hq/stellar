@@ -11,6 +11,7 @@ import type { Product } from '@changuito/mcp/types';
 
 import type { UiEvent } from '../protocol';
 import { autoCompare } from './auto-compare';
+import { cotoLocationCall, nextConnectedChain, noCoverageNote } from './chain-coverage.ts';
 import { syncRailCart } from './cart-sync';
 import { earlyCityAsk, earlyLocationAsk, transcriptHasPostal } from './early-ask';
 import { changuitoPrompt, payBanner, stateBanner } from './prompt';
@@ -442,7 +443,10 @@ export async function runTurn(
       });
       // A Coto-only search is in-process. It does not call Día and gets no trail row.
       const onlyCoto = use.name === 'search_products' && mode === 'coto';
-      const traced = !RENDER_TOOL_NAMES.has(use.name) && !onlyCoto;
+      // set_location(coto) is rejected by the server enum before the handler.
+      // Answering it here keeps that rejection off the trail.
+      const cotoLocation = cotoLocationCall(use);
+      const traced = !cotoLocation && !RENDER_TOOL_NAMES.has(use.name) && !onlyCoto;
       if (traced) emit({ t: 'tool_start', id: use.id, name: use.name });
       const t = Date.now();
       const dual = mode !== 'off';
@@ -452,7 +456,7 @@ export async function runTurn(
       const postalCode = session.state.getLocation()?.postalCode;
 
       let result: Anthropic.ToolResultBlockParam;
-      const refused = refusedCartCall(use, {
+      const refused = cotoLocation ? undefined : refusedCartCall(use, {
         dual,
         order,
         userText,
@@ -460,7 +464,9 @@ export async function runTurn(
         cache: turn.cache,
         owner,
       });
-      if (refused) {
+      if (cotoLocation) {
+        result = cotoLocation.result;
+      } else if (refused) {
         result = refused;
       } else if (buildTurn && use.name === 'render_products') {
         result = {
@@ -529,6 +535,24 @@ export async function runTurn(
             failed: call.block.is_error === true,
           });
           result = { ...result, content: appendCompareNote(result.content, note) };
+        }
+      }
+
+      if (use.name === 'set_location' && result.is_error !== true) {
+        const loc = session.state.getLocation();
+        if (loc?.undeliverable) {
+          const next = nextConnectedChain({
+            current: loc.retailer,
+            undeliverable: true,
+            cotoEnabled: retailers.enabled.coto === true,
+          });
+          const coverage = noCoverageNote({
+            chain: loc.retailer,
+            postalCode: loc.postalCode,
+            next,
+          });
+          const prev = typeof result.content === 'string' ? result.content : '';
+          result = { ...result, content: prev ? `${prev}\n${coverage}` : coverage };
         }
       }
 
