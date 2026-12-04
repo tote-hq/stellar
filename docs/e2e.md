@@ -95,7 +95,9 @@ Without that variable the spec skips, so `npm run test:e2e` stays the
 production smoke. The target is the Worker at `APP_BASE_URL`.
 
 The spec does not shop, does not call the model, and does not flip
-`chat_dual_compare`, `sandbox_mock`, `sandbox_mock_fail`, or
+`chat_dual_compare`, the `checkout` row, or the old keys `sandbox_mock`,
+`sandbox_mock_fail` and `chat_dual_checkout_demo` (those keys are read only
+while the checkout row, or that field, is missing). It also does not flip
 `turnstile_disabled`. It writes one stored chat into `localStorage` (the
 transcript the shopper already keeps) and opens it from the history rail.
 `GET /api/human` is answered as `{ "mode": "open" }` inside the test only,

@@ -37,7 +37,8 @@ variables there: the TypeSafe key and `SANDBOX_TOKEN`.
 
 The usual way to drive it is the web app: point it at the service with
 `SANDBOX_URL=http://localhost:8080` and the same `SANDBOX_TOKEN`, turn the mock
-off (`npm run config -- set sandbox_mock false`), and every checkout sends the
+off (`npm run config -- set checkout.dia.mode dry_run`; `sandbox_mock` is read
+only while `checkout.dia.mode` is missing), and every checkout sends the
 shopper's profile and the `shared_card` row.
 
 Docker is the simplest way to run it: the image carries Chromium, so nothing

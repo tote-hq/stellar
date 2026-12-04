@@ -56,6 +56,15 @@ export interface CheckoutRecord {
   /** What the quote decided (lib/checkout/mode.ts). Absent on records from before it existed. */
   mode?: 'live' | 'demo' | 'mock';
   /**
+   * Chain mode resolved at quote and trusted at start. Absent on records
+   * quoted before it existed: those keep today's start path.
+   * `fulfillment` above is Coto home vs pickup, so this is a separate field.
+   */
+  fulfillmentMode?: {
+    mode: 'off' | 'mock' | 'dry_run' | 'self' | 'operator';
+    reason?: 'manual_unavailable' | 'no_operator_account' | 'not_configured' | 'not_implemented' | 'bad_config';
+  };
+  /**
    * Present when the shopper compared this Día basket. `amount` / `amountCents`
    * include the fee (may be 0). Absent on every other checkout, including the 0.10 preparation fee.
    */

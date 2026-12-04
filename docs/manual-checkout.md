@@ -88,7 +88,8 @@ transaction-creation 403 means verification required, not a card decline.
 ## Rollout
 
 Apply additive migration `0009_manual_checkout.sql`, which seeds
-`manual_checkout_enabled=false`. Configure the Railway worker:
+`manual_checkout_enabled=false`. That key is read only while
+`checkout.dia.mode` is missing. Configure the Railway worker:
 
 | Variable | Value/meaning |
 | --- | --- |
@@ -110,8 +111,10 @@ human-controlled DIA run covering login, exact basket/address, an empty card
 form, native CAPTCHA, any bank redirects, mobile input and expiry. Additional
 legitimate payment hosts may need allowlisting based on observed failures.
 
-Enable with `npm run config -- set manual_checkout_enabled true`.
-`sandbox_mock` retains precedence; nonmembers keep their existing demo flow.
+Enable with `npm run config -- set checkout.dia.mode self`.
+`manual_checkout_enabled` is read only while `checkout.dia.mode` is missing.
+`sandbox_mock` (or `checkout.<chain>.mode` `mock`) retains precedence;
+nonmembers keep their existing demo flow.
 Disabling the flag blocks new admissions, not already-funded work. Drain sessions
 before maintenance: redeployment cannot preserve a running Chromium process.
 

@@ -28,8 +28,8 @@ import { postCotoRealQuote } from '../../../../lib/checkout/coto-real-http.ts';
 import { quoteRate } from '../../../../lib/checkout/rate.ts';
 import { NO_DELIVERY, quoteShipping, type ShippingLocation } from '../../../../lib/checkout/shipping.ts';
 import { checkoutStore } from '../../../../lib/checkout/store.ts';
-import { sandboxFlags, getConfig, flagOn, memberFlow, retailerSearch } from '../../../../lib/config.ts';
-import { checkoutMode } from '../../../../lib/checkout/mode.ts';
+import { checkoutConfig, getConfig, memberFlow, retailerSearch } from '../../../../lib/config.ts';
+import { fulfillmentFor, operatorAvailable } from '../../../../lib/checkout/mode.ts';
 import { manualAvailable, manualMember, manualStatus } from '../../../../lib/checkout/manual-server.ts';
 import { MANUAL_KIND, SERVICE_FEE_CENTS, SERVICE_FEE_UNITS, serviceOrderId, VIEWER_SECONDS } from '../../../../lib/checkout/manual-policy.ts';
 import { hasDatabase, db } from '../../../../lib/db.ts';
@@ -48,6 +48,27 @@ export const dynamic = 'force-dynamic';
 function buffer(): number {
   const b = Number(process.env.QUOTE_BUFFER ?? 0);
   return Number.isFinite(b) && b >= 0 && b <= 0.5 ? b : 0;
+}
+
+function refuseChain(chain: 'dia' | 'coto', reason: string | undefined): Response {
+  if (reason) console.warn('[checkout] fulfillment', chain, reason);
+  if (reason === 'manual_unavailable') {
+    return Response.json({ error: 'El navegador de pago no está disponible. Probá más tarde.' }, { status: 503 });
+  }
+  const error = chain === 'dia' ? 'Día no está tomando pedidos ahora.' : 'Ese súper no se puede pagar desde acá.';
+  return Response.json({ error }, { status: 400 });
+}
+
+async function resolveChain(chain: 'dia' | 'coto', config: Record<string, unknown>) {
+  const row = checkoutConfig(config, process.env);
+  const parsed = chain === 'dia' ? row.dia : row.coto;
+  const wantsManual = chain === 'dia' && parsed.mode === 'self' && !parsed.reason;
+  const decided = fulfillmentFor(chain, {
+    row,
+    manualAvailable: wantsManual ? await manualAvailable() : true,
+    operatorAvailable,
+  });
+  return { row, decided };
 }
 
 function isLocation(l: unknown): l is ShippingLocation {
@@ -139,14 +160,13 @@ export async function POST(req: Request): Promise<Response> {
   // way it always did, so a rehearsal never opens the manual path. Asked here
   // so the modal can say which run this is before anything is locked.
   const config = await getConfig();
-  const flags = await sandboxFlags();
+  const dia = await resolveChain('dia', config);
+  if (dia.decided.mode === 'off') return refuseChain('dia', dia.decided.reason);
   // The compared basket locks goods plus the 20% fee. It is never the 0.10 preparation fee.
-  const manual = !compare && !flags.mock && (await manualMember(user.address)) && flagOn(config, 'manual_checkout_enabled');
-  const mode = checkoutMode({ mock: flags.mock, manual });
+  // A wallet that is not admitted to manual checkout keeps today's demo run.
+  const manual = !compare && dia.decided.mode === 'self' && (await manualMember(user.address));
+  const mode = manual ? 'live' as const : dia.decided.mode === 'mock' ? 'mock' as const : 'demo' as const;
   const manualFlow = memberFlow(manual, config);
-  if (manual && (!hasDatabase() || !(await manualAvailable()))) {
-    return Response.json({ error: 'El navegador de pago no está disponible. Probá más tarde.' }, { status: 503 });
-  }
 
   // The postal code the shopper browsed with: prices, stock and envío are all quoted per area.
   // The profile's postcode wins over the chat's: it is where the shopper said
@@ -243,6 +263,7 @@ export async function POST(req: Request): Promise<Response> {
     handoffUrl,
     createdAt: Date.now(),
     mode,
+    fulfillmentMode: { mode: mode === 'live' ? 'self' as const : mode === 'mock' ? 'mock' as const : 'dry_run' as const },
     ...(manualFlow ? { manualFlow } : {}),
     ...(comparison ? { comparison } : {}),
     ...(path ? { checkoutPath: path } : {}),
@@ -331,10 +352,10 @@ async function quoteCotoDemo(
   if (lines.length === 0) return Response.json({ error: 'El changuito está vacío.' }, { status: 400 });
 
   const config = await getConfig();
-  const flags = await sandboxFlags();
-  const manual = !flags.mock && (await manualMember(buyer)) && flagOn(config, 'manual_checkout_enabled');
-  const mode = checkoutMode({ mock: flags.mock, manual });
-  if (!flagOn(config, 'chat_dual_checkout_demo') || mode !== 'mock' || manual) {
+  const coto = await resolveChain('coto', config);
+  const dia = await resolveChain('dia', config);
+  if (coto.decided.mode === 'off') return refuseChain('coto', coto.decided.reason);
+  if (!(coto.row.dualDemo && dia.decided.mode === 'mock' && coto.decided.mode === 'mock')) {
     return Response.json({ error: 'Ese súper no se puede pagar desde acá.' }, { status: 400 });
   }
   const search = retailerSearch(config);
@@ -427,6 +448,7 @@ async function quoteCotoDemo(
     handoffUrl: null,
     createdAt: Date.now(),
     mode: 'mock',
+    fulfillmentMode: { mode: 'mock' },
     comparison,
     checkoutPath,
   });

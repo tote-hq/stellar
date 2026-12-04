@@ -170,12 +170,14 @@ A missing row is off. When the row is on, a Día basket draws the in-chat Día
 vs Coto card after the cart link. It is not a Worker variable. A person turns
 it on with `npm run config -- set chat_dual_compare true`.
 
-`chat_dual_checkout_demo` is another row in that table. A missing row is off.
-When it is on, and `sandbox_mock` is on, the compare card can offer a mock pay
-for the full Día basket and for the matched Coto lines. It is not a Worker
-variable. A person turns the show on with `npm run config -- set chat_dual_compare true`,
-`npm run config -- set chat_dual_checkout_demo true`, and
-`npm run config -- set sandbox_mock true`.
+The compare card can offer a mock pay for the full Día basket and for the
+matched Coto lines when `checkout.dual_demo` is on and both chains resolve to
+mock. It is not a Worker variable. `chat_dual_checkout_demo` and `sandbox_mock`
+are read only while the checkout row, or that field, is missing. A person turns
+the show on with `npm run config -- set chat_dual_compare true` and
+`npm run config -- set checkout.dual_demo true` (and `checkout.dia.mode` /
+`checkout.coto.mode` `mock`, or the old `sandbox_mock` key while those fields
+are missing).
 
 `npm run test:e2e` runs Playwright. `npm run test:e2e:compare` is the opt-in
 Día vs Coto card proof (`COMPARE_E2E=1`, project `compare`).

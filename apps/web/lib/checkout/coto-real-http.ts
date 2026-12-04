@@ -11,6 +11,8 @@ import { contractIds } from '../contract-ids.ts';
 import { DEFAULT_NETWORK } from '../deployments.ts';
 import { basketHash, DEFAULT_TIMEOUT_SECS, newOrderId, toHex } from '../order.ts';
 import { centsToUnits } from '../stellar.ts';
+import { checkoutConfig, getConfig } from '../config.ts';
+import { fulfillmentFor, operatorAvailable } from './mode.ts';
 import { checkoutStore } from './store.ts';
 import { quoteRate } from './rate.ts';
 import { admitCotoRequest } from './coto-admit.ts';
@@ -53,6 +55,12 @@ export async function postCotoRealQuote(
   },
 ): Promise<Response> {
   if (body.payRetailer !== undefined || body.acceptedAlternatives !== undefined || body.checkoutPath !== undefined) {
+    return Response.json({ error: BLOCKED }, { status: 400 });
+  }
+  const row = checkoutConfig(await getConfig(), process.env);
+  const decided = fulfillmentFor('coto', { row, manualAvailable: true, operatorAvailable });
+  if (decided.mode !== 'operator') {
+    if (decided.reason) console.warn('[checkout] fulfillment', 'coto', decided.reason);
     return Response.json({ error: BLOCKED }, { status: 400 });
   }
   if (!(await admitCotoRequest(address))) {
@@ -173,6 +181,7 @@ export async function postCotoRealQuote(
     handoffUrl: null,
     createdAt: Date.now(),
     mode: 'live',
+    fulfillmentMode: { mode: 'operator' },
   });
   return Response.json({
     ...quoted.quote,

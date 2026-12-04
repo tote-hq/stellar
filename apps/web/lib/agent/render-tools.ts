@@ -48,8 +48,10 @@ export interface RenderCache {
   compareFor?: string;
   compareResult?: CompareCard;
   /**
-   * `chat_dual_checkout_demo` for this hop. Set in the loop before the cart
-   * is drawn, and not written into the stored turn: the next hop reads it again.
+   * Dual mock pay for this hop, from `checkout.dual_demo` when both chains
+   * resolve to mock. `chat_dual_checkout_demo` is read only while that field
+   * is missing. Set in the loop before the cart is drawn, and not written
+   * into the stored turn: the next hop reads it again.
    */
   dualCheckout?: boolean;
   /**

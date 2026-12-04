@@ -12,22 +12,24 @@
  * and is dropped — never written to the checkout record, never logged. A
  * password in a cache with a 24 hour expiry is still a password in a cache.
  *
- * A non-manual checkout is `mock` when the sandbox mock is on and `demo`
- * otherwise (lib/checkout/mode.ts). Demo stops at payment, so the order
+ * A non-manual checkout runs the mode stored at quote (`fulfillmentMode`).
+ * `sandbox_mock` is read only while that chain's mode is missing from the
+ * `checkout` row (lib/checkout/mode.ts). Demo stops at payment, so the order
  * refunds and the modal hands off to the cart link. It needs no Día login.
  * The mock still reads the Día login. Neither path sends a card.
  *
  * Idempotent: a second call for an order that already has a job returns the
  * same status rather than starting a second job.
  */
-import { readOrder } from '../../../../lib/checkout/escrow-server.ts';
+import { readOrder as readChainOrder, refundOrder } from '../../../../lib/checkout/escrow-server.ts';
 import { admitCotoRequest } from '../../../../lib/checkout/coto-admit.ts';
 import { startCotoRealCheckout } from '../../../../lib/checkout/coto-real-start.ts';
 import { cotoCheckoutBlocked, cotoDemoPayRecord, cotoRealRecord } from '../../../../lib/checkout/coto-guard.ts';
-import { startJob } from '../../../../lib/checkout/sandbox.ts';
+import { startJob as launchSandbox } from '../../../../lib/checkout/sandbox.ts';
 import { readShopper } from '../../../../lib/checkout/shopper.ts';
-import { checkoutMode } from '../../../../lib/checkout/mode.ts';
-import { sandboxFlags } from '../../../../lib/config.ts';
+import { checkoutMode, fulfillmentFor, operatorAvailable, storedFulfillmentRunnable } from '../../../../lib/checkout/mode.ts';
+import { checkoutConfig, getConfig, sandboxFlags } from '../../../../lib/config.ts';
+import { manualAvailable } from '../../../../lib/checkout/manual-server.ts';
 import { getProfile } from '../../../../lib/profile.ts';
 import type { SandboxShopper } from '../../../../lib/checkout/sandbox.ts';
 import { checkoutStore } from '../../../../lib/checkout/store.ts';
@@ -37,6 +39,23 @@ import { startManual } from '../../../../lib/checkout/manual-start.ts';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+
+type StartOrder = { buyer: string; status: string; amount: bigint; basketHash: string };
+let readOrder: (orderId: string) => Promise<StartOrder | null> = (orderId) => readChainOrder(orderId);
+let refundEscrow: (orderId: string, order: StartOrder) => Promise<string> = (orderId, order) =>
+  refundOrder({ orderId, buyer: order.buyer });
+let startJob: typeof launchSandbox = launchSandbox;
+
+/** Tests stub the chain read, the refund, and the sandbox start. Null restores all three. */
+export function __setCheckoutStartForTests(next: {
+  readOrder?: typeof readOrder | null;
+  refund?: typeof refundEscrow | null;
+  startJob?: typeof launchSandbox | null;
+} | null): void {
+  readOrder = next?.readOrder ?? ((orderId) => readChainOrder(orderId));
+  refundEscrow = next?.refund ?? ((orderId, order) => refundOrder({ orderId, buyer: order.buyer }));
+  startJob = next?.startJob ?? launchSandbox;
+}
 
 export async function POST(req: Request): Promise<Response> {
   const user = await readSessionUser(req);
@@ -56,10 +75,18 @@ export async function POST(req: Request): Promise<Response> {
   const rec = await store.get(orderId);
   if (!rec || rec.buyer !== user.address) return Response.json({ error: 'No encontramos ese pedido.' }, { status: 404 });
   if (cotoRealRecord(rec)) {
+    const openSig = typeof body?.openSig === 'string' ? body.openSig : undefined;
+    if (rec.fulfillmentMode?.mode === 'operator') {
+      const row = checkoutConfig(await getConfig(), process.env);
+      const current = fulfillmentFor('coto', { row, manualAvailable: true, operatorAvailable });
+      if (!storedFulfillmentRunnable(rec.fulfillmentMode.mode, current)) {
+        return startCotoRealCheckout(rec, openSig);
+      }
+    }
     if (!(await admitCotoRequest(user.address))) {
       return Response.json({ error: 'Ese súper no se puede pagar desde acá.' }, { status: 400 });
     }
-    return startCotoRealCheckout(rec, typeof body?.openSig === 'string' ? body.openSig : undefined);
+    return startCotoRealCheckout(rec, openSig);
   }
   if (cotoCheckoutBlocked(rec.retailer) && !cotoDemoPayRecord(rec)) {
     return Response.json({ error: 'Ese súper no se puede pagar desde acá.' }, { status: 400 });
@@ -67,11 +94,46 @@ export async function POST(req: Request): Promise<Response> {
   if (rec.checkoutKind === 'manual_fee_v1') return startManual(rec, body);
 
   if (!rec.jobId) {
-    const flags = await sandboxFlags();
-    // A Coto mock keeps the mode the quote stored. Reading the 15s cache here
-    // would turn it into `demo` (mock-h, refund-always) the moment the flag flips.
     const cotoDemo = cotoDemoPayRecord(rec);
-    const mode = cotoDemo ? rec.mode! : checkoutMode({ mock: flags.mock, manual: false });
+    const chain = cotoDemo || rec.retailer === 'coto' ? 'coto' : 'dia';
+    const row = checkoutConfig(await getConfig(), process.env);
+    const stored = rec.fulfillmentMode?.mode;
+    let flags = await sandboxFlags(chain);
+    let mode = cotoDemo ? rec.mode! : checkoutMode({ mock: flags.mock, manual: false });
+    if (stored === 'mock' || stored === 'dry_run' || stored === 'self') {
+      const manualOk = stored === 'self' ? await manualAvailable() : true;
+      const current = fulfillmentFor(chain, { row, manualAvailable: manualOk, operatorAvailable });
+      if (!storedFulfillmentRunnable(stored, current)) {
+        let order = await readOrder(orderId);
+        for (let i = 0; !order && i < 4; i++) {
+          await new Promise((r) => setTimeout(r, 1500));
+          order = await readOrder(orderId);
+        }
+        if (order && order.status === 'open' && order.buyer === rec.buyer) {
+          rec.closeSig = await refundEscrow(orderId, order);
+        }
+        rec.outcome = 'refunded';
+        rec.error = 'Esta compra ya no se puede hacer. Devolvimos el pago.';
+        await store.set(rec);
+        return Response.json({
+          orderId,
+          stage: 'refunded',
+          phase: null,
+          payment: null,
+          storeOrderId: null,
+          openSig: rec.openSig ?? null,
+          closeSig: rec.closeSig ?? null,
+          handoffUrl: null,
+          amountDisplay: (rec.amountCents / 100).toFixed(2),
+          error: rec.error,
+          mode: rec.mode ?? null,
+          alert: null,
+        });
+      }
+      // The quoted mode is the one that runs. A later row does not downgrade it.
+      flags = { mock: stored === 'mock', mockFail: row.mockFail };
+      mode = stored === 'mock' ? 'mock' : stored === 'self' ? 'live' : 'demo';
+    }
 
     // A login typed into the modal wins for this one checkout; otherwise the
     // saved profile, decrypted here and nowhere else (lib/profile.ts). The
@@ -109,7 +171,8 @@ export async function POST(req: Request): Promise<Response> {
     const items = rec.lines.map((l) => ({ name: l.name, quantity: l.quantity, sku: l.skuId }));
     try {
       if (cotoDemo) {
-        // mock-k places and settles. mock-f is sandbox_mock_fail and refunds. Never mock-h.
+        // mock-k places and settles. mock-f is checkout.mock_fail (sandbox_mock_fail
+        // only while that field is missing) and refunds. Never mock-h.
         rec.jobId = await startJob(orderId, items, undefined, undefined, { mock: true, mockFail: flags.mockFail });
       } else if (mode === 'demo') {
         rec.jobId = await startJob(orderId, items, undefined, undefined, flags, process.env, { demo: true });
