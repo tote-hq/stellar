@@ -390,11 +390,26 @@ export function cotoShopperBody(
 
 const HIDDEN_STATUS = new Set(['viewerUrl', 'adminViewerUrl', 'ticket', 'formUrl', 'formUrls']);
 
+function shopperChallenge(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const row = value as Record<string, unknown>;
+  if (row.audience !== 'shopper') return undefined;
+  const copy: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(row)) {
+    if (key === 'field_ref' || key === 'fieldRef') continue;
+    copy[key] = item;
+  }
+  return copy;
+}
+
 export function shopperStatus<T extends Record<string, unknown>>(input: T): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(input)) {
-    if (!HIDDEN_STATUS.has(key)) out[key] = value;
+    if (key === 'challenge' || HIDDEN_STATUS.has(key)) continue;
+    out[key] = value;
   }
+  const challenge = shopperChallenge(input.challenge);
+  if (challenge) out.challenge = challenge;
   return out;
 }
 
