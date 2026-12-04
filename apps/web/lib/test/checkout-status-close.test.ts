@@ -406,4 +406,41 @@ describe('GET /api/checkout/status closes the escrow', () => {
     assert.equal(saved?.handoffUrl, null);
     assert.equal(escrow.settles.length, 1);
   });
+
+  it('LV-09 hides an operator captcha and the screen fields from the shopper', async () => {
+    await store.set(record({
+      retailer: 'coto',
+      checkoutKind: 'coto_real_v1',
+      mode: 'live',
+      handoffUrl: null,
+    }));
+    jobs.set('job-1', {
+      job_id: 'job-1',
+      status: 'running',
+      phase: 'needs_human',
+      challenge: {
+        id: 'cap-1',
+        kind: 'captcha',
+        audience: 'operator',
+        expires_at: 9_000_000_000_000,
+        label: 'Resolvé la verificación en la página de la tienda.',
+        field_ref: 'captcha-field',
+      },
+      viewerUrl: 'https://sandbox.example/viewer',
+      adminViewerUrl: 'https://sandbox.example/admin',
+      ticket: 'secret-ticket',
+    });
+
+    const res = await poll();
+    assert.equal(res.status, 200);
+    const body = await res.json() as Record<string, unknown>;
+    assert.equal('challenge' in body, false);
+    assert.equal('viewerUrl' in body, false);
+    assert.equal('adminViewerUrl' in body, false);
+    assert.equal('ticket' in body, false);
+    const encoded = JSON.stringify(body);
+    assert.equal(encoded.includes('secret-ticket'), false);
+    assert.equal(encoded.includes('sandbox.example'), false);
+    assert.equal(encoded.includes('captcha-field'), false);
+  });
 });

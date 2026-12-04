@@ -3,6 +3,7 @@
     POST /jobs        {order_id, items: [{name, quantity, sku?, url?}], shopper, card?}  -> {job_id}
     GET  /jobs/{id}   -> {job_id, status, phase, result?, error?}
     POST /jobs/{id}/challenge  {challenge_id, code}  -> {result: accepted|expired|rejected}
+    POST /jobs/{id}/resume                         -> {result: accepted|rejected}
     GET  /health      -> {ok, busy, queued}
 
 Auth is `Authorization: Bearer $SANDBOX_TOKEN` on /jobs. The app (apps/web,
@@ -327,6 +328,15 @@ async def challenge(job_id: str, body: ChallengeCode, authorization: str = Heade
         now_ms=int(time.time() * 1000),
     )
     return {"result": result}
+
+
+@app.post("/jobs/{job_id}/resume", dependencies=[Depends(auth)])
+async def resume(job_id: str, authorization: str = Header(default="")) -> dict:
+    """Hand the page back to the worker. The worker reclassifies before it acts."""
+    auth(authorization)
+    from coto_real import request_resume
+
+    return {"result": request_resume(jobs.get(job_id))}
 
 
 @app.post("/jobs/{job_id}/answer", dependencies=[Depends(auth)])

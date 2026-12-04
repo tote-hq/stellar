@@ -97,6 +97,10 @@ export interface SandboxJob {
   };
   /** Present while the job is stopped for a person. Phases are unchanged. */
   challenge?: JobChallenge;
+  /** Shopper status strips these. A current worker does not send them. */
+  viewerUrl?: string;
+  adminViewerUrl?: string;
+  ticket?: string;
 }
 
 export interface SandboxItem {
