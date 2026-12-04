@@ -65,6 +65,73 @@ def browser_env() -> dict[str, str]:
     return env
 
 
+_CARD_LABEL = re.compile(
+    r"cvv|c[oó]digo de seguridad|security code|n[uú]mero de tarjeta|n[uú]mero de la tarjeta|card number",
+    re.I,
+)
+_OTP_LABEL = re.compile(r"c[oó]digo(?!\s+de\s+seguridad)", re.I)
+_BANK_PUSH = re.compile(r"app del banco|aplicaci[oó]n del banco|app de tu banco", re.I)
+_RECAPTCHA_ATTR = "_changuito_recaptcha"
+
+
+async def _locator_visible(locator) -> bool:
+    try:
+        return await locator.count() > 0 and await locator.first.is_visible()
+    except Exception:
+        return False
+
+
+async def _body_text(page) -> str:
+    try:
+        return await page.locator("body").inner_text()
+    except Exception:
+        return ""
+
+
+async def _has_text_input(page) -> bool:
+    try:
+        if await _locator_visible(page.get_by_label(_CARD_LABEL)):
+            return True
+        if await _locator_visible(page.get_by_label(_OTP_LABEL)):
+            return True
+    except Exception:
+        return False
+    try:
+        return await _locator_visible(page.get_by_role("textbox"))
+    except Exception:
+        return False
+
+
+async def classify_challenge(page) -> str:
+    """What kind of stop the store page is. Card fields win over a one-time code."""
+    try:
+        if await _locator_visible(page.get_by_label(_CARD_LABEL)):
+            return "card"
+        if await _locator_visible(page.get_by_label(_OTP_LABEL)):
+            return "otp"
+    except Exception:
+        return "unknown"
+    try:
+        from checkout import _image_challenge
+
+        if await _image_challenge(page):
+            return "captcha"
+    except Exception:
+        pass
+    if getattr(page, _RECAPTCHA_ATTR, None) == "challenge":
+        return "captcha"
+    if not await _has_text_input(page) and _BANK_PUSH.search(await _body_text(page)):
+        return "bank_push"
+    return "unknown"
+
+
+def _note_recaptcha(page, outcome: str) -> None:
+    try:
+        setattr(page, _RECAPTCHA_ATTR, outcome)
+    except Exception:
+        return
+
+
 class LiveCotoDriver:
     def __init__(self, page, user: str, password: str):
         self.page = page
@@ -316,6 +383,8 @@ class LiveCotoDriver:
             outcome = await complete_store_recaptcha(self.page)
         except Exception:
             outcome = "challenge"
+        _note_recaptcha(self.page, outcome)
+        # A challenge is a person solving the store's own widget. Do not press Pay again (R2).
         if outcome == "challenge":
             return {"needs_human": True}
         pay = self.page.get_by_role("button", name=re.compile(r"^(Pagar|Confirmar compra)$", re.I))
@@ -353,9 +422,18 @@ class LiveCotoDriver:
             return {"placed": placed}
         if await self._declined():
             return {"declined": True}
+        kind = await classify_challenge(self.page)
+        if kind != "unknown":
+            return {"waiting": True}
+        # An unclassified pay page is the stop, not a signal to continue.
+        if where == "payment":
+            return {"waiting": True}
         if await self._otp() or await self._challenge():
             return {"waiting": True}
         return {"cleared": True}
+
+    async def classify(self) -> str:
+        return await classify_challenge(self.page)
 
     def _left_delivery_page(self) -> bool:
         try:
@@ -449,11 +527,8 @@ class LiveCotoDriver:
         return match.group(1) if match else None
 
     async def _otp(self) -> bool:
-        code = self.page.get_by_label(re.compile(r"c[oó]digo", re.I))
-        try:
-            return await code.count() > 0 and await code.first.is_visible()
-        except Exception:
-            return False
+        # Narrowed so "código de seguridad" stays a card field (R3).
+        return await _locator_visible(self.page.get_by_label(_OTP_LABEL))
 
     async def _challenge(self) -> bool:
         try:

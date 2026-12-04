@@ -10,14 +10,17 @@
  * the request body — the sandbox schema is unchanged — but this app no longer
  * sends one. A job with no card stops at the payment step and the order refunds.
  *
- * The mock is switched in the `config` table (lib/config.ts), not the
- * environment: `npm run config -- set sandbox_mock true` makes every new
- * checkout run on an in-process mock that walks the same phases on a clock
- * (~25s) and reports a placed order, even when SANDBOX_URL is set. That is how
+ * How a checkout runs is the `checkout` row in the `config` table, not an
+ * environment variable. While that row, or the field a chain reads, is
+ * missing, the old keys still decide: `sandbox_mock` selects the in-process
+ * mock (~25s, a placed order, even when SANDBOX_URL is set) and
+ * `sandbox_mock_fail` makes the mock's card come back declined. That is how
  * the escrow flow is exercised without a browser farm, and how a demo turns
- * the real sandbox off in seconds. `sandbox_mock_fail` makes the mock's card
- * come back declined, which is the refund path. Neither flag set and no
- * SANDBOX_URL: checkout is off and every locked order refunds.
+ * the real sandbox off in seconds.
+ * `npm run config -- set checkout '{"dia":{"mode":"mock"},"coto":{"mode":"mock"}}'`
+ * writes the row; `mock_fail` on that row is the declined-card path. Neither
+ * the row nor the old keys, and no SANDBOX_URL: checkout is off and every
+ * locked order refunds.
  *
  * A wallet not on the shared card's member list gets the demo run instead
  * (`startJob(..., { demo: true })`): the same mock, whatever the flags say,
@@ -42,6 +45,21 @@ export type SandboxPhase =
 
 /** What the store answered to the card. Only `placed` settles the escrow. */
 export type SandboxPayment = 'placed' | 'declined' | 'not_attempted' | 'error';
+
+/** Why a Coto operator job stopped for a person. `question` is the shopper's. */
+export type ChallengeKind = 'otp' | 'bank_push' | 'captcha' | 'card' | 'question' | 'unknown';
+
+/** Added on the worker job. `field_ref` never leaves the worker. */
+export interface JobChallenge {
+  id: string;
+  kind: ChallengeKind;
+  audience: 'shopper' | 'operator';
+  expires_at: number;
+  label: string;
+  field_ref?: string | null;
+  options?: { label: string; value: string; suggested?: boolean }[] | null;
+  screenshot_url?: string | null;
+}
 
 export interface SandboxJob {
   job_id: string;
@@ -77,6 +95,8 @@ export interface SandboxJob {
     fieldRef?: string | null;
     options?: { label: string; value: string; suggested?: boolean }[] | null;
   };
+  /** Present while the job is stopped for a person. Phases are unchanged. */
+  challenge?: JobChallenge;
 }
 
 export interface SandboxItem {

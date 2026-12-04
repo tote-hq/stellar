@@ -22,6 +22,49 @@ NEEDS_SHOPPER_MS = 600_000
 # Fetch-to-connect only. How long the screen stays up is the socket, not this window.
 SCREEN_TICKET_MS = 60_000
 HIDDEN_RESULT = {"admin_viewer_url", "viewerUrl", "adminViewerUrl", "ticket", "street", "pan", "password", "cvv"}
+_CHALLENGE_KINDS = {"otp", "bank_push", "captcha", "card", "question", "unknown"}
+_CHALLENGE_LABELS = {
+    "otp": "Ingresá el código que te envió el banco.",
+    "bank_push": "Aprobá el pago en la app de tu banco.",
+    "captcha": "Resolvé la verificación en la página de la tienda.",
+    "card": "Completá la tarjeta en la pantalla de la tienda.",
+    "unknown": "Hace falta una persona para continuar el pago.",
+}
+# otp and bank_push have no screen to keep open, so five minutes is the store's
+# default when the page states none. The others use the ten-minute ceiling.
+_SHORT_CHALLENGE_MS = 5 * 60_000
+
+
+def _open_challenge(kind: str, now: int, *, label: str, field_ref=None, options=None) -> dict:
+    ttl = _SHORT_CHALLENGE_MS if kind in ("otp", "bank_push") else NEEDS_SHOPPER_MS
+    challenge = {
+        "id": secrets.token_hex(8),
+        "kind": kind,
+        "audience": "shopper" if kind == "question" else "operator",
+        "expires_at": now + min(ttl, NEEDS_SHOPPER_MS),
+        "label": label,
+        "screenshot_url": None,
+    }
+    if field_ref:
+        challenge["field_ref"] = field_ref
+    if options is not None:
+        challenge["options"] = options
+    return challenge
+
+
+def _public_challenge(challenge: dict) -> dict:
+    shown = {
+        "id": challenge.get("id"),
+        "kind": challenge.get("kind"),
+        "audience": challenge.get("audience"),
+        "expires_at": challenge.get("expires_at"),
+        "label": challenge.get("label"),
+    }
+    if "options" in challenge:
+        shown["options"] = challenge.get("options")
+    if "screenshot_url" in challenge:
+        shown["screenshot_url"] = challenge.get("screenshot_url")
+    return shown
 
 
 def public_job(job: dict) -> dict:
@@ -36,6 +79,9 @@ def public_job(job: dict) -> dict:
             "fieldRef": prompt.get("fieldRef") or prompt.get("field_ref"),
             "options": prompt.get("options"),
         }
+    challenge = job.get("challenge")
+    if isinstance(challenge, dict):
+        out["challenge"] = _public_challenge(challenge)
     return out
 
 Log = Callable[[str], None]
@@ -156,17 +202,48 @@ def _placed(order_id: str, phases: list[str]) -> dict:
     }
 
 
+async def _read_kind(driver) -> str:
+    classify = getattr(driver, "classify", None)
+    if classify is None:
+        return "unknown"
+    try:
+        kind = await classify()
+    except Exception:
+        return "unknown"
+    if kind in _CHALLENGE_KINDS:
+        return kind
+    return "unknown"
+
+
+def _human_deadline(job, start: int) -> int:
+    """otp and bank_push end at expires_at. The others keep the 60s viewer renewal."""
+    challenge = job.get("challenge") if isinstance(job.get("challenge"), dict) else {}
+    kind = challenge.get("kind")
+    expires = challenge.get("expires_at")
+    ceiling = start + NEEDS_SHOPPER_MS
+    if kind in ("otp", "bank_push") and isinstance(expires, int):
+        return min(expires, ceiling)
+    seen = int(job.get("viewer_seen") or 0)
+    renewed = max(start + NEEDS_HUMAN_MS, seen + NEEDS_HUMAN_MS)
+    limit = ceiling
+    if isinstance(expires, int):
+        limit = min(limit, expires)
+    return min(renewed, limit)
+
+
+def _leave_challenge(job) -> None:
+    job.pop("challenge", None)
+
+
 async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, origin) -> dict:
     job["status"] = "running"
     job["phase"] = "needs_human"
     start = now_ms()
+    kind = await _read_kind(driver)
+    job["challenge"] = _open_challenge(kind, start, label=_CHALLENGE_LABELS.get(kind, _CHALLENGE_LABELS["unknown"]))
 
     def deadline() -> int:
-        # An operator on the screen (viewer_seen) keeps the job alive. Nobody
-        # watching still times out at 60s. The shopper cap is the ceiling.
-        seen = int(job.get("viewer_seen") or 0)
-        renewed = max(start + NEEDS_HUMAN_MS, seen + NEEDS_HUMAN_MS)
-        return min(renewed, start + NEEDS_SHOPPER_MS)
+        return _human_deadline(job, start)
 
     job["viewer_exp"] = deadline()
     if token:
@@ -179,14 +256,19 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
         await sleep(POLL_S)
         polled = await driver.poll(where)
         if polled.get("placed"):
+            _leave_challenge(job)
             return _placed(str(polled["placed"]), phases)
         if polled.get("declined"):
+            _leave_challenge(job)
             return _fail("payment", "payment_declined", phases, "declined")
         if polled.get("fail"):
+            _leave_challenge(job)
             return _fail(where, str(polled["fail"]), phases)
         if polled.get("cleared"):
+            _leave_challenge(job)
             return {"cleared": True}
     log(f"phase={where} code=needs_human_timeout")
+    _leave_challenge(job)
     return _fail(where, "needs_human_timeout", phases)
 
 
@@ -194,11 +276,19 @@ async def _shopper(job, driver, where, phases, now_ms, sleep, log, ask: dict) ->
     job["status"] = "running"
     job["phase"] = "needs_shopper"
     field = ask.get("field_ref") or ask.get("fieldRef")
+    label = ask.get("label") if isinstance(ask.get("label"), str) and ask.get("label").strip() else "Falta un dato del pedido."
     job["prompt"] = {
-        "label": ask.get("label") or "Falta un dato del pedido.",
+        "label": label,
         "fieldRef": field,
         "options": ask.get("options"),
     }
+    job["challenge"] = _open_challenge(
+        "question",
+        now_ms(),
+        label=label,
+        field_ref=field,
+        options=ask.get("options"),
+    )
     log(f"phase={where} code=needs_shopper")
     deadline = now_ms() + NEEDS_SHOPPER_MS
     while now_ms() < deadline:
@@ -213,6 +303,7 @@ async def _shopper(job, driver, where, phases, now_ms, sleep, log, ask: dict) ->
             value = answer["value"].strip()
             job.pop("shopper_answer", None)
             job.pop("prompt", None)
+            _leave_challenge(job)
             resumed = await driver.apply_answer(field, value)
             if resumed.get("needs_shopper"):
                 return await _shopper(job, driver, where, phases, now_ms, sleep, log, resumed["needs_shopper"])
@@ -220,6 +311,7 @@ async def _shopper(job, driver, where, phases, now_ms, sleep, log, ask: dict) ->
                 return _fail(where, str(resumed["fail"]), phases)
             return {"cleared": True, "field_ref": field, "value": value}
     log(f"phase={where} code=needs_shopper_timeout")
+    _leave_challenge(job)
     return _fail(where, "needs_shopper_timeout", phases)
 
 
