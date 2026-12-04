@@ -95,7 +95,116 @@ const OBJECT_KEYS = {
       `search order ${order.join(' → ')}; Día ${enabled.dia ? 'on' : 'off'}, Coto ${enabled.coto ? 'on' : 'off'}`;
     return { ok: true, describe };
   },
+  checkout: (value) => {
+    const check = validateCheckout(value);
+    if (!check.ok) return check;
+    return {
+      ok: true,
+      describe: () => 'checkout row; old keys are read only where this object leaves a field out',
+    };
+  },
 };
+
+const DIA_MODES = new Set(['off', 'mock', 'dry_run', 'self', 'operator']);
+const COTO_MODES = new Set(['off', 'mock', 'operator']);
+const FLOWS = new Set(['viewer', 'guided', 'headless']);
+const CHECKOUT_PATHS = new Set([
+  'coto.mode',
+  'dia.mode',
+  'dia.flow',
+  'mock_fail',
+  'dual_demo',
+  'caps.coto.per_order_centavos',
+  'caps.coto.daily_centavos',
+  'caps.dia.per_order_centavos',
+  'caps.dia.daily_centavos',
+]);
+
+function isRecord(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validateCheckout(value) {
+  if (!isRecord(value)) return { ok: false, error: 'checkout must be a JSON object' };
+  if ('dia' in value) {
+    if (!isRecord(value.dia)) return { ok: false, error: 'checkout.dia must be an object' };
+    if ('mode' in value.dia && !DIA_MODES.has(value.dia.mode)) {
+      return { ok: false, error: 'dia.mode must be off, mock, dry_run, self or operator' };
+    }
+    if ('flow' in value.dia && !FLOWS.has(value.dia.flow)) {
+      return { ok: false, error: 'dia.flow must be viewer, guided or headless' };
+    }
+  }
+  if ('coto' in value) {
+    if (!isRecord(value.coto)) return { ok: false, error: 'checkout.coto must be an object' };
+    if ('mode' in value.coto && !COTO_MODES.has(value.coto.mode)) {
+      return { ok: false, error: 'coto.mode must be off, mock or operator' };
+    }
+  }
+  if ('mock_fail' in value && typeof value.mock_fail !== 'boolean') {
+    return { ok: false, error: 'mock_fail must be true or false' };
+  }
+  if ('dual_demo' in value && typeof value.dual_demo !== 'boolean') {
+    return { ok: false, error: 'dual_demo must be true or false' };
+  }
+  if ('caps' in value) {
+    if (!isRecord(value.caps)) return { ok: false, error: 'caps must be an object' };
+    for (const chain of ['dia', 'coto']) {
+      if (!(chain in value.caps)) continue;
+      const block = value.caps[chain];
+      if (!isRecord(block)) return { ok: false, error: `caps.${chain} must be an object` };
+      for (const key of ['per_order_centavos', 'daily_centavos']) {
+        if (!(key in block)) continue;
+        const amount = block[key];
+        if (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0) {
+          return { ok: false, error: `caps.${chain}.${key} must be a non-negative number` };
+        }
+      }
+    }
+  }
+  return { ok: true };
+}
+
+function derivedCheckout(values) {
+  const mock = values.sandbox_mock === true || values.sandbox_mock === 'true';
+  const manual = values.manual_checkout_enabled === true || values.manual_checkout_enabled === 'true';
+  const flow = values.manual_checkout_flow === 'guided' || values.manual_checkout_flow === 'headless'
+    ? values.manual_checkout_flow
+    : 'viewer';
+  const diaMode = mock ? 'mock' : manual ? 'self' : 'dry_run';
+  const cotoMode = mock ? 'mock' : 'off';
+  return {
+    dia: { mode: diaMode, flow },
+    coto: { mode: cotoMode },
+    mock_fail: values.sandbox_mock_fail === true || values.sandbox_mock_fail === 'true',
+    dual_demo: values.chat_dual_checkout_demo === true || values.chat_dual_checkout_demo === 'true',
+    caps: {
+      coto: { per_order_centavos: 0, daily_centavos: 0 },
+      dia: { per_order_centavos: 0, daily_centavos: 0 },
+    },
+  };
+}
+
+function applyPath(root, path, value) {
+  const parts = path.split('.');
+  const clone = isRecord(root) ? { ...root } : {};
+  let cursor = clone;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const key = parts[i];
+    const child = cursor[key];
+    const next = isRecord(child) ? { ...child } : {};
+    cursor[key] = next;
+    cursor = next;
+  }
+  cursor[parts[parts.length - 1]] = value;
+  return clone;
+}
+
+function checkoutField(key) {
+  if (key === 'checkout') return '';
+  if (key.startsWith('checkout.')) return key.slice('checkout.'.length);
+  return null;
+}
 
 /** Never the URL itself — only enough of it to tell one database from another. */
 function where(url) {
@@ -107,13 +216,6 @@ function where(url) {
   }
 }
 
-const url = process.env.DIRECT_URL || process.env.DATABASE_URL;
-if (!url) {
-  console.error('Set DIRECT_URL or DATABASE_URL for apps/web. Without a database every flag reads as off.');
-  process.exit(1);
-}
-const sql = postgres(url, { max: 1, prepare: false, onnotice: () => {} });
-
 const parse = (raw) => {
   if (raw === 'true' || raw === 'on' || raw === '1') return true;
   if (raw === 'false' || raw === 'off' || raw === '0') return false;
@@ -123,6 +225,23 @@ const parse = (raw) => {
     return raw;
   }
 };
+
+const [earlyCmd = 'list', earlyKey, earlyRaw] = process.argv.slice(2);
+if (earlyCmd === 'set' && earlyKey === 'checkout' && earlyRaw !== undefined) {
+  const earlyCheck = validateCheckout(parse(earlyRaw));
+  if (!earlyCheck.ok) {
+    console.error(earlyCheck.error);
+    process.exit(2);
+  }
+}
+
+const url = process.env.DIRECT_URL || process.env.DATABASE_URL;
+if (!url) {
+  console.error('Set DIRECT_URL or DATABASE_URL for apps/web. Without a database every flag reads as off.');
+  process.exit(1);
+}
+const sql = postgres(url, { max: 1, prepare: false, onnotice: () => {} });
+
 const describe = (key, value) => {
   if (OBJECT_KEYS[key]) {
     const check = OBJECT_KEYS[key](value);
@@ -131,7 +250,7 @@ const describe = (key, value) => {
   if (STRING_KEYS[key]) return `  → ${STRING_KEYS[key](value)}`;
   return KNOWN[key] ? `  → ${KNOWN[key](value === true || value === 'true')}` : '';
 };
-const known = (key) => Boolean(KNOWN[key] || STRING_KEYS[key] || OBJECT_KEYS[key]);
+const known = (key) => Boolean(KNOWN[key] || STRING_KEYS[key] || OBJECT_KEYS[key] || checkoutField(key) !== null);
 
 const [cmd = 'list', key, raw] = process.argv.slice(2);
 try {
@@ -160,6 +279,29 @@ try {
     } else if (USDC_SOURCE_KEYS.has(key) && value !== 'mock' && value !== 'circle') {
       console.error(`${key} must be mock or circle`);
       process.exitCode = 2;
+    } else if (checkoutField(key)) {
+      const path = checkoutField(key);
+      if (!CHECKOUT_PATHS.has(path)) {
+        console.error(`checkout.${path} is not a checkout field`);
+        process.exitCode = 2;
+      } else {
+        const rows = await sql`select key, value from config`;
+        const values = Object.fromEntries(rows.map((row) => [row.key, row.value]));
+        const existing = isRecord(values.checkout) ? values.checkout : null;
+        const inserted = applyPath(derivedCheckout(values), path, value);
+        const next = existing ? applyPath(existing, path, value) : inserted;
+        const check = validateCheckout(next);
+        if (!check.ok) {
+          console.error(check.error);
+          process.exitCode = 2;
+        } else {
+          const pgPath = `{${path.split('.').join(',')}}`;
+          await sql`
+            insert into config (key, value) values ('checkout', ${sql.json(inserted)})
+            on conflict (key) do update set value = jsonb_set(config.value, ${pgPath}::text[], ${sql.json(value)}, true)`;
+          console.log(`checkout = ${JSON.stringify(next)} on ${where(url)}`);
+        }
+      }
     } else if (OBJECT_KEYS[key]) {
       const check = OBJECT_KEYS[key](value);
       if (!check.ok) {

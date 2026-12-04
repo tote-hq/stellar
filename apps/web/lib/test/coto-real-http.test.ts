@@ -80,12 +80,15 @@ describe('coto-real quote gates', () => {
     __setCotoRealTurnReaderForTests(null);
     __setCotoAdmitForTests({ flags: null });
     __setAdminStoreForTests(null);
+    const { __setConfigForTests } = await import('../config.ts');
+    __setConfigForTests(null);
   });
 
   async function post(body: Record<string, unknown>, turn: ReturnType<typeof snapshotTurn> | undefined) {
     const { postCotoRealQuote, __setCotoRealTurnReaderForTests } = await import('../checkout/coto-real-http.ts');
     const { __setCotoAdmitForTests } = await import('../checkout/coto-admit.ts');
-    process.env.COTO_REAL_ENABLED = '1';
+    const { __setConfigForTests } = await import('../config.ts');
+    __setConfigForTests({ checkout: { coto: { mode: 'operator' } } });
     __setCotoAdmitForTests({ flags: async () => true });
     __setCotoRealTurnReaderForTests(async () => turn as never);
     logs.length = 0;

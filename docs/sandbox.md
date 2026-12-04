@@ -194,7 +194,7 @@ No auth; Railway's healthcheck uses it.
 | `sandboxMode()` | When | Behaviour |
 |---|---|---|
 | `remote` | mock off and `SANDBOX_URL` is set | real HTTP calls with `Bearer SANDBOX_TOKEN` |
-| `mock` | `config.sandbox_mock` is on (`npm run config -- set sandbox_mock true`), whatever `SANDBOX_URL` says | in-process, stateless mock: the job id encodes its start time; phases `login` 0s → `empty_cart` 4s → `shop` 7s → `checkout` 15s → `payment` 20s → `placed` 24s with `payment: "placed"`. `config.sandbox_mock_fail` makes the card come back `declined` (the refund path) |
+| `mock` | that chain's `checkout` mode is `mock` (`npm run config -- set checkout.dia.mode mock`). `sandbox_mock` is read only while the chain's mode is missing from the row, whatever `SANDBOX_URL` says | in-process, stateless mock: the job id encodes its start time; phases `login` 0s → `empty_cart` 4s → `shop` 7s → `checkout` 15s → `payment` 20s → `placed` 24s with `payment: "placed"`. `checkout.mock_fail` (or `sandbox_mock_fail` while that field is missing) makes the card come back `declined` (the refund path) |
 | `off` | mock off and no `SANDBOX_URL` (also: no database, so no `config` row) | `startJob` throws; the order is refunded on the next status poll |
 
 The mapping into the escrow lives in `app/api/checkout/status/route.ts`:
@@ -320,7 +320,10 @@ The image copies every top-level `*.py` in `services/sandbox` except `test_*.py`
 
 3. Deploy; check `GET https://<service>/health` returns `{"ok": true, …}`.
 4. In the web app (the Worker) set `SANDBOX_URL=https://<service>` and the same
-   `SANDBOX_TOKEN`, and `npm run config -- set sandbox_mock false`.
+   `SANDBOX_TOKEN`, and `npm run config -- set checkout.dia.mode dry_run`
+   (`sandbox_mock` is read only while `checkout.dia.mode` is missing).
+   `COTO_REAL_ENABLED` used to gate Coto on the Worker and is not read;
+   Coto's mode is `checkout.coto.mode`.
 5. Wallets on `allowlist` with `dia_manual_enabled` for the default network may
    open a manual checkout. Coto real is the separate flag `coto_sandbox_enabled`.
    Everyone else gets the demo run: up to payment, then settled.

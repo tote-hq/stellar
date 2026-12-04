@@ -266,8 +266,12 @@ describe('POST /api/checkout/quote compare + Coto accept', () => {
     const { __setCotoRealTurnReaderForTests } = await import('../checkout/coto-real-http.ts');
     const { __setCotoAdmitForTests } = await import('../checkout/coto-admit.ts');
     const sessionId = '00000000-0000-4000-8000-0000000000aa';
-    const previous = process.env.COTO_REAL_ENABLED;
-    process.env.COTO_REAL_ENABLED = '1';
+    __setConfigForTests({
+      sandbox_mock: true,
+      chat_dual_checkout_demo: true,
+      retailer_search: { order: ['dia', 'coto'], enabled: { dia: true, coto: true } },
+      checkout: { coto: { mode: 'operator' } },
+    });
     __setCotoAdmitForTests({ flags: async () => true });
     const cotoCart = {
       ...cart,
@@ -373,8 +377,11 @@ describe('POST /api/checkout/quote compare + Coto accept', () => {
       priceImpl = async () => {
         throw new Error('coto real reprice is not this test');
       };
-      if (previous === undefined) delete process.env.COTO_REAL_ENABLED;
-      else process.env.COTO_REAL_ENABLED = previous;
+      __setConfigForTests({
+        sandbox_mock: true,
+        chat_dual_checkout_demo: true,
+        retailer_search: { order: ['dia', 'coto'], enabled: { dia: true, coto: true } },
+      });
     }
   });
 

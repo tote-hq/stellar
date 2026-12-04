@@ -14,7 +14,8 @@ import { cotoCheckoutBlocked, cotoDemoPayRecord, cotoRealRecord } from '../../..
 import { recoverOpenAttempt } from '../../../../lib/checkout/open-recovery.ts';
 import { serviceOrderId, SERVICE_FEE_UNITS } from '../../../../lib/checkout/manual-policy.ts';
 import { fromHex } from '../../../../lib/order.ts';
-import { flagOn, getConfig } from '../../../../lib/config.ts';
+import { checkoutConfig, getConfig } from '../../../../lib/config.ts';
+import { fulfillmentFor, operatorAvailable } from '../../../../lib/checkout/mode.ts';
 import { manualAvailable, manualMember } from '../../../../lib/checkout/manual-server.ts';
 import { readSessionUser, sessionMismatchResponse } from '../../../../lib/session-match.ts';
 
@@ -52,7 +53,13 @@ export async function PUT(req: Request): Promise<Response> {
   const openSig = typeof got.tx === 'string' && HASH.test(got.tx) ? got.tx : null;
   if (!openSig) return Response.json({ error: 'Falta la firma.' }, { status: 400 });
   if (rec.checkoutKind === 'manual_fee_v1') {
-    if (!flagOn(await getConfig(), 'manual_checkout_enabled') || !await manualMember(rec.buyer) || !await manualAvailable()) {
+    const row = checkoutConfig(await getConfig(), process.env);
+    const decided = fulfillmentFor('dia', {
+      row,
+      manualAvailable: row.dia.mode === 'self' ? await manualAvailable() : false,
+      operatorAvailable,
+    });
+    if (decided.mode !== 'self' || !await manualMember(rec.buyer)) {
       return Response.json({ error: 'El pago manual no está disponible.' }, { status: 503 });
     }
     if (rec.amount !== SERVICE_FEE_UNITS || !rec.orderNonce

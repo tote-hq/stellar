@@ -81,7 +81,6 @@ describe('coto real channels and open', () => {
   let openPut: (req: Request) => Promise<Response>;
   let resumeGet: (req: Request) => Promise<Response>;
   let cookie: string;
-  const previousEnabled = env.COTO_REAL_ENABLED;
 
   before(async () => {
     const { mintUserToken, USER_COOKIE } = await import('../login-gate.ts');
@@ -93,7 +92,8 @@ describe('coto real channels and open', () => {
 
   beforeEach(async () => {
     calls.prepare = 0;
-    env.COTO_REAL_ENABLED = '1';
+    const { __setConfigForTests } = await import('../config.ts');
+    __setConfigForTests({ checkout: { coto: { mode: 'operator' } } });
     const { __setCotoAdmitForTests } = await import('../checkout/coto-admit.ts');
     __setCotoAdmitForTests({ flags: async () => true });
   });
@@ -101,8 +101,8 @@ describe('coto real channels and open', () => {
   after(async () => {
     const { __setCotoAdmitForTests } = await import('../checkout/coto-admit.ts');
     __setCotoAdmitForTests({ flags: null });
-    if (previousEnabled === undefined) delete env.COTO_REAL_ENABLED;
-    else env.COTO_REAL_ENABLED = previousEnabled;
+    const { __setConfigForTests } = await import('../config.ts');
+    __setConfigForTests(null);
   });
 
   async function admit(admitted: boolean) {

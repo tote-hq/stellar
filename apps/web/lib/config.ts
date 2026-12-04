@@ -1,7 +1,12 @@
 /**
  * Runtime switches from the `config` table (migration 0008), so the operator
- * can flip them without a redeploy: `npm run config -- set sandbox_mock true`.
+ * can flip them without a redeploy: `npm run config -- set checkout '{"coto":{"mode":"operator"}}'`.
  * `turnstile_disabled` is the same shape (`npm run config -- set turnstile_disabled true`).
+ *
+ * How a basket is fulfilled lives on the `checkout` row. The old keys
+ * `sandbox_mock`, `sandbox_mock_fail`, `manual_checkout_enabled`,
+ * `manual_checkout_flow` and `chat_dual_checkout_demo` are read only while
+ * the row, or that field, is missing. `COTO_REAL_ENABLED` is not read.
  *
  * The table is the only source. A missing row, a missing table or no
  * DATABASE_URL all read as "off", the conservative direction for every flag
@@ -42,9 +47,241 @@ export function flagOn(values: Record<string, unknown>, key: string): boolean {
 /** Presentation of manual checkout. Unknown, missing and a down database are `viewer`. */
 export type ManualCheckoutFlow = 'viewer' | 'guided' | 'headless';
 
-export function manualCheckoutFlow(values: Record<string, unknown>): ManualCheckoutFlow {
+export type DiaCheckoutMode = 'off' | 'mock' | 'dry_run' | 'self' | 'operator';
+export type CotoCheckoutMode = 'off' | 'mock' | 'operator';
+export type CheckoutParseReason = 'bad_config' | 'not_configured';
+
+export interface CheckoutCaps {
+  per_order_centavos: number;
+  daily_centavos: number;
+}
+
+export interface CheckoutConfig {
+  dia: { mode: DiaCheckoutMode; flow: ManualCheckoutFlow; reason?: CheckoutParseReason };
+  coto: { mode: CotoCheckoutMode; reason?: CheckoutParseReason };
+  mockFail: boolean;
+  dualDemo: boolean;
+  caps: { dia: CheckoutCaps; coto: CheckoutCaps };
+}
+
+const DIA_MODES: readonly DiaCheckoutMode[] = ['off', 'mock', 'dry_run', 'self', 'operator'];
+const COTO_MODES: readonly CotoCheckoutMode[] = ['off', 'mock', 'operator'];
+const FLOWS: readonly ManualCheckoutFlow[] = ['viewer', 'guided', 'headless'];
+const ZERO_CAPS: CheckoutCaps = { per_order_centavos: 0, daily_centavos: 0 };
+
+const CHECKOUT_PATHS = [
+  'coto.mode',
+  'dia.mode',
+  'dia.flow',
+  'mock_fail',
+  'dual_demo',
+  'caps.coto.per_order_centavos',
+  'caps.coto.daily_centavos',
+  'caps.dia.per_order_centavos',
+  'caps.dia.daily_centavos',
+];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function derivedFlow(values: Record<string, unknown>): ManualCheckoutFlow {
   const value = values.manual_checkout_flow;
   return value === 'guided' || value === 'headless' ? value : 'viewer';
+}
+
+function derivedDiaMode(values: Record<string, unknown>): DiaCheckoutMode {
+  if (flagOn(values, 'sandbox_mock')) return 'mock';
+  if (flagOn(values, 'manual_checkout_enabled')) return 'self';
+  return 'dry_run';
+}
+
+function derivedCoto(values: Record<string, unknown>): CheckoutConfig['coto'] {
+  if (flagOn(values, 'sandbox_mock')) return { mode: 'mock' };
+  return { mode: 'off', reason: 'not_configured' };
+}
+
+function nonNegative(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+function readCaps(raw: unknown): CheckoutCaps {
+  if (!isRecord(raw)) return { ...ZERO_CAPS };
+  return {
+    per_order_centavos: nonNegative(raw.per_order_centavos),
+    daily_centavos: nonNegative(raw.daily_centavos),
+  };
+}
+
+function readDia(
+  row: Record<string, unknown> | null,
+  values: Record<string, unknown>,
+): { mode: DiaCheckoutMode; reason?: CheckoutParseReason } {
+  if (!row || !('dia' in row)) return { mode: derivedDiaMode(values) };
+  const dia = row.dia;
+  if (!isRecord(dia) || !DIA_MODES.includes(dia.mode as DiaCheckoutMode)) {
+    return { mode: 'off', reason: 'bad_config' };
+  }
+  return { mode: dia.mode as DiaCheckoutMode };
+}
+
+function readCoto(row: Record<string, unknown> | null, values: Record<string, unknown>): CheckoutConfig['coto'] {
+  if (!row || !('coto' in row)) return derivedCoto(values);
+  const coto = row.coto;
+  if (!isRecord(coto) || !COTO_MODES.includes(coto.mode as CotoCheckoutMode)) {
+    return { mode: 'off', reason: 'bad_config' };
+  }
+  return { mode: coto.mode as CotoCheckoutMode };
+}
+
+function readFlow(row: Record<string, unknown> | null, values: Record<string, unknown>): ManualCheckoutFlow {
+  if (!row || !isRecord(row.dia) || !('flow' in row.dia)) return derivedFlow(values);
+  const flow = row.dia.flow;
+  return flow === 'guided' || flow === 'headless' || flow === 'viewer' ? flow : 'viewer';
+}
+
+function readBool(row: Record<string, unknown> | null, key: string, fallback: boolean): boolean {
+  if (!row || !(key in row)) return fallback;
+  return row[key] === true;
+}
+
+/**
+ * The `checkout` row, with absent fields filled from the old keys.
+ * Pure: `env` is accepted so a caller can pass the process environment, and
+ * nothing in it is read. `COTO_REAL_ENABLED` in particular is ignored.
+ */
+export function checkoutConfig(values: Record<string, unknown>, _env: NodeJS.ProcessEnv = process.env): CheckoutConfig {
+  const raw = values.checkout;
+  if (raw !== undefined && raw !== null && !isRecord(raw)) {
+    return {
+      dia: { mode: 'off', flow: 'viewer', reason: 'bad_config' },
+      coto: { mode: 'off', reason: 'bad_config' },
+      mockFail: flagOn(values, 'sandbox_mock_fail'),
+      dualDemo: false,
+      caps: { dia: { ...ZERO_CAPS }, coto: { ...ZERO_CAPS } },
+    };
+  }
+  const row = isRecord(raw) ? raw : null;
+  const capsRaw = row && isRecord(row.caps) ? row.caps : null;
+  return {
+    dia: { ...readDia(row, values), flow: readFlow(row, values) },
+    coto: readCoto(row, values),
+    mockFail: readBool(row, 'mock_fail', flagOn(values, 'sandbox_mock_fail')),
+    dualDemo: readBool(row, 'dual_demo', flagOn(values, 'chat_dual_checkout_demo')),
+    caps: {
+      dia: readCaps(capsRaw ? capsRaw.dia : undefined),
+      coto: readCaps(capsRaw ? capsRaw.coto : undefined),
+    },
+  };
+}
+
+/** The object a first `checkout` write stores when the row does not exist yet. */
+export function derivedCheckoutValue(values: Record<string, unknown>): Record<string, unknown> {
+  const diaMode = derivedDiaMode(values);
+  const coto = derivedCoto(values);
+  return {
+    dia: { mode: diaMode, flow: derivedFlow(values) },
+    coto: { mode: coto.mode },
+    mock_fail: flagOn(values, 'sandbox_mock_fail'),
+    dual_demo: flagOn(values, 'chat_dual_checkout_demo'),
+    caps: {
+      coto: { ...ZERO_CAPS },
+      dia: { ...ZERO_CAPS },
+    },
+  };
+}
+
+export function validateCheckout(value: unknown): { ok: true } | { ok: false; error: string } {
+  if (!isRecord(value)) return { ok: false, error: 'checkout must be a JSON object' };
+  if ('dia' in value) {
+    if (!isRecord(value.dia)) return { ok: false, error: 'checkout.dia must be an object' };
+    if ('mode' in value.dia && !DIA_MODES.includes(value.dia.mode as DiaCheckoutMode)) {
+      return { ok: false, error: 'dia.mode must be off, mock, dry_run, self or operator' };
+    }
+    if ('flow' in value.dia && !FLOWS.includes(value.dia.flow as ManualCheckoutFlow)) {
+      return { ok: false, error: 'dia.flow must be viewer, guided or headless' };
+    }
+  }
+  if ('coto' in value) {
+    if (!isRecord(value.coto)) return { ok: false, error: 'checkout.coto must be an object' };
+    if ('mode' in value.coto && !COTO_MODES.includes(value.coto.mode as CotoCheckoutMode)) {
+      return { ok: false, error: 'coto.mode must be off, mock or operator' };
+    }
+  }
+  if ('mock_fail' in value && typeof value.mock_fail !== 'boolean') {
+    return { ok: false, error: 'mock_fail must be true or false' };
+  }
+  if ('dual_demo' in value && typeof value.dual_demo !== 'boolean') {
+    return { ok: false, error: 'dual_demo must be true or false' };
+  }
+  if ('caps' in value) {
+    const capsError = validateCaps(value.caps);
+    if (capsError) return { ok: false, error: capsError };
+  }
+  return { ok: true };
+}
+
+function validateCaps(caps: unknown): string | null {
+  if (!isRecord(caps)) return 'caps must be an object';
+  for (const chain of ['dia', 'coto'] as const) {
+    if (!(chain in caps)) continue;
+    const block = caps[chain];
+    if (!isRecord(block)) return `caps.${chain} must be an object`;
+    for (const key of ['per_order_centavos', 'daily_centavos'] as const) {
+      if (!(key in block)) continue;
+      const amount = block[key];
+      if (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0) {
+        return `caps.${chain}.${key} must be a non-negative number`;
+      }
+    }
+  }
+  return null;
+}
+
+function applyCheckoutPath(root: unknown, path: string, value: unknown): Record<string, unknown> {
+  const parts = path.split('.');
+  const clone: Record<string, unknown> = isRecord(root) ? { ...root } : {};
+  let cursor: Record<string, unknown> = clone;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const key = parts[i]!;
+    const child = cursor[key];
+    const next = isRecord(child) ? { ...child } : {};
+    cursor[key] = next;
+    cursor = next;
+  }
+  cursor[parts[parts.length - 1]!] = value;
+  return clone;
+}
+
+/**
+ * Writes one field of the `checkout` row and leaves the others in place.
+ *
+ * The row overrides `sandbox_mock`, `sandbox_mock_fail`,
+ * `manual_checkout_enabled`, `manual_checkout_flow` and
+ * `chat_dual_checkout_demo` for the field it sets. Fields the row does not
+ * mention keep being read from those keys. The first write inserts the value
+ * derived from the old keys with this change applied. A later write changes
+ * only its path:
+ * `insert … on conflict do update set value = jsonb_set(config.value, path, value, true)`.
+ */
+export async function writeCheckoutField(path: string, value: unknown, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  if (!CHECKOUT_PATHS.includes(path)) throw new Error(`checkout.${path} is not a checkout field`);
+  const values = await getConfig();
+  const existing = isRecord(values.checkout) ? values.checkout : null;
+  const inserted = applyCheckoutPath(derivedCheckoutValue(values), path, value);
+  const next = existing ? applyCheckoutPath(existing, path, value) : inserted;
+  const check = validateCheckout(next);
+  if (!check.ok) throw new Error(check.error);
+  const pgPath = `{${path.split('.').join(',')}}`;
+  const sql = db(env);
+  await sql`
+    insert into config (key, value) values ('checkout', ${sql.json(inserted as never)})
+    on conflict (key) do update set value = jsonb_set(config.value, ${pgPath}::text[], ${sql.json(value as never)}, true)`;
+  cached = { at: Date.now(), values: { ...values, checkout: next } };
+}
+
+export function manualCheckoutFlow(values: Record<string, unknown>): ManualCheckoutFlow {
+  return checkoutConfig(values).dia.flow;
 }
 
 /** Attached to a quote only for a wallet already admitted to manual checkout. */
@@ -59,9 +296,10 @@ export interface SandboxFlags {
   mockFail: boolean;
 }
 
-export async function sandboxFlags(): Promise<SandboxFlags> {
-  const values = await getConfig();
-  return { mock: flagOn(values, 'sandbox_mock'), mockFail: flagOn(values, 'sandbox_mock_fail') };
+export async function sandboxFlags(chain: 'dia' | 'coto'): Promise<SandboxFlags> {
+  const row = checkoutConfig(await getConfig());
+  const parsed = chain === 'dia' ? row.dia : row.coto;
+  return { mock: parsed.mode === 'mock' && !parsed.reason, mockFail: row.mockFail };
 }
 
 /**
@@ -84,13 +322,14 @@ export async function chatDualCompareEnabled(): Promise<boolean> {
 }
 
 /**
- * `chat_dual_checkout_demo` in the config table. JSON `true` or the string
- * `"true"` lets a Día basket offer a mock pay for the matched Coto lines.
+ * Dual mock pay from `checkout.dual_demo`, and only while both chains resolve
+ * to mock. `chat_dual_checkout_demo` is read only while that field is missing.
  * A missing row, false, or an unread database leaves it off. It is not a
- * Worker variable. Coto checkout still requires `sandbox_mock`.
+ * Worker variable.
  */
 export async function chatDualCheckoutDemoEnabled(): Promise<boolean> {
-  return flagOn(await getConfig(), 'chat_dual_checkout_demo');
+  const row = checkoutConfig(await getConfig());
+  return row.dualDemo && row.dia.mode === 'mock' && !row.dia.reason && row.coto.mode === 'mock' && !row.coto.reason;
 }
 
 export interface RetailerSearchConfig {

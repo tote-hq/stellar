@@ -4,13 +4,16 @@
  */
 import { cotoPricer } from '@changuito/mcp/compare';
 
-import { readOrder } from './escrow-server.ts';
+import { checkoutConfig, getConfig } from '../config.ts';
+import { readOrder, refundOrder } from './escrow-server.ts';
 import { MISSING_CITY_COPY, cotoShopperBody } from './coto-real.ts';
+import { fulfillmentFor, operatorAvailable, storedFulfillmentRunnable } from './mode.ts';
 import { startCotoRealJob, type CotoRealDelivery, type SandboxItem } from './sandbox.ts';
 import { checkoutStore, type CheckoutRecord } from './store.ts';
 
 type EscrowOrder = { buyer: string; status: string; amount: bigint; basketHash: string };
 type EscrowRead = (orderId: string) => Promise<EscrowOrder | null>;
+type EscrowRefund = (orderId: string, order: EscrowOrder) => Promise<string>;
 type JobStart = (
   orderId: string,
   items: SandboxItem[],
@@ -20,14 +23,16 @@ type CatalogHit = { url?: string } | null;
 type CatalogLookup = (skuId: string) => Promise<CatalogHit>;
 
 let readEscrow: EscrowRead = (orderId) => readOrder(orderId);
+let refundEscrow: EscrowRefund = (orderId, order) => refundOrder({ orderId, buyer: order.buyer });
 let startReal: JobStart = (orderId, items, input) => startCotoRealJob(orderId, items, input);
 let lookupProduct: CatalogLookup = (skuId) => cotoPricer().getProduct(skuId);
 
-/** Tests stub the chain read, the catalog lookup, and the sandbox start. Null restores all three. */
+/** Tests stub the chain read, the refund, the catalog lookup, and the sandbox start. Null restores all four. */
 export function __setCotoRealStartForTests(
-  next: { readOrder?: EscrowRead | null; starter?: JobStart | null; catalog?: CatalogLookup | null } | null,
+  next: { readOrder?: EscrowRead | null; refund?: EscrowRefund | null; starter?: JobStart | null; catalog?: CatalogLookup | null } | null,
 ): void {
   readEscrow = next?.readOrder ?? ((orderId) => readOrder(orderId));
+  refundEscrow = next?.refund ?? ((orderId, order) => refundOrder({ orderId, buyer: order.buyer }));
   startReal = next?.starter ?? ((orderId, items, input) => startCotoRealJob(orderId, items, input));
   lookupProduct = next?.catalog ?? ((skuId) => cotoPricer().getProduct(skuId));
 }
@@ -54,7 +59,35 @@ async function sandboxItems(lines: CheckoutRecord['lines']): Promise<SandboxItem
   }));
 }
 
+async function refundLocked(rec: CheckoutRecord): Promise<Response> {
+  let order = await readEscrow(rec.orderId);
+  for (let i = 0; !order && i < 4; i++) {
+    await new Promise((r) => setTimeout(r, 1500));
+    order = await readEscrow(rec.orderId);
+  }
+  if (order && order.status === 'open' && order.buyer === rec.buyer) {
+      rec.closeSig = await refundEscrow(rec.orderId, order);
+    rec.outcome = 'refunded';
+  } else if (order && (order.status === 'refunded' || order.status === 'settled')) {
+    rec.outcome = order.status === 'settled' ? 'settled' : 'refunded';
+  }
+  if (rec.outcome !== 'settled') {
+    rec.outcome = 'refunded';
+    rec.error = 'Esta compra ya no se puede hacer. Devolvimos el pago.';
+  }
+  await checkoutStore().set(rec);
+  const stage = rec.outcome === 'settled' ? 'done' : 'refunded';
+  return Response.json(cotoShopperBody(rec, stage, null), { headers: { 'cache-control': 'no-store' } });
+}
+
 export async function startCotoRealCheckout(rec: CheckoutRecord, openSig: string | undefined): Promise<Response> {
+  if (rec.fulfillmentMode) {
+    const row = checkoutConfig(await getConfig(), process.env);
+    const current = fulfillmentFor('coto', { row, manualAvailable: true, operatorAvailable });
+    if (!storedFulfillmentRunnable(rec.fulfillmentMode.mode, current)) {
+      return refundLocked(rec);
+    }
+  }
   if (rec.fulfillment !== 'pickup' && !rec.resolvedAddress) {
     return Response.json({ error: 'Falta la dirección de esta compra.' }, { status: 400 });
   }

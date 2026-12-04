@@ -2,11 +2,15 @@
  * Coto admission is a row, not an environment list.
  * A failed read admits nobody. There is no COTO_REAL_ALLOWLIST fallback.
  * This path does not read a card. Payment uses the card saved on the Coto account.
+ * The chain is admitted only when the checkout row resolves Coto to operator.
+ * No environment variable is read.
  */
 
+import { checkoutConfig, getConfig } from '../config.ts';
 import { db, hasDatabase } from '../db.ts';
 import { DEFAULT_NETWORK } from '../deployments.ts';
 import { admitCotoReal } from './coto-real.ts';
+import { fulfillmentFor, operatorAvailable } from './mode.ts';
 
 type FlagReader = (address: string) => Promise<boolean>;
 
@@ -33,7 +37,8 @@ export async function cotoSandboxEnabled(address: string, env: NodeJS.ProcessEnv
 }
 
 export async function admitCotoRequest(address: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
-  const enabled = env.COTO_REAL_ENABLED === '1';
-  if (!enabled) return admitCotoReal({ enabled: false, sandboxEnabled: false });
+  const row = checkoutConfig(await getConfig(), env);
+  const decided = fulfillmentFor('coto', { row, manualAvailable: true, operatorAvailable });
+  if (decided.mode !== 'operator') return admitCotoReal({ enabled: false, sandboxEnabled: false });
   return admitCotoReal({ enabled: true, sandboxEnabled: await cotoSandboxEnabled(address, env) });
 }

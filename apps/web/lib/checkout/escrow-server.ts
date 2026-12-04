@@ -150,7 +150,7 @@ export async function settleOrder(order: OrderAccount, receiptHash: Uint8Array):
   return sent.hash;
 }
 
-export async function refundOrder(order: OrderAccount): Promise<string> {
+export async function refundOrder(order: { orderId: string; buyer: string }): Promise<string> {
   const { submitRefund, noteLanded } = await import('../server/channels.ts');
   const deps = await channelsCloseDeps();
   const sent = await submitRefund(
