@@ -322,6 +322,42 @@ export async function postCotoShopperAnswer(
   return res.ok;
 }
 
+export type RelayResult = 'accepted' | 'expired' | 'rejected';
+
+/**
+ * Forwards an operator one-time code to the worker. The code is the request
+ * body only. It is not logged, not stored, and not returned: the caller gets
+ * accepted, expired, or rejected.
+ */
+export async function relayOperatorCode(
+  jobId: string,
+  challengeId: string,
+  code: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<RelayResult> {
+  if (!env.SANDBOX_URL) return 'rejected';
+  const { base, headers } = remote(env);
+  let res: Response;
+  try {
+    res = await fetch(`${base}/jobs/${encodeURIComponent(jobId)}/challenge`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ challenge_id: challengeId, code }),
+      cache: 'no-store',
+    });
+  } catch {
+    return 'rejected';
+  }
+  if (!res.ok) return 'rejected';
+  try {
+    const body = (await res.json()) as { result?: unknown };
+    if (body.result === 'accepted' || body.result === 'expired' || body.result === 'rejected') return body.result;
+  } catch {
+    return 'rejected';
+  }
+  return 'rejected';
+}
+
 /** Origin of `SANDBOX_URL`, for the admin document's frame-src. Null when it is unset or not a URL. */
 export function sandboxOrigin(env: NodeJS.ProcessEnv = process.env): string | null {
   const raw = env.SANDBOX_URL;

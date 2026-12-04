@@ -2,6 +2,7 @@
 
     POST /jobs        {order_id, items: [{name, quantity, sku?, url?}], shopper, card?}  -> {job_id}
     GET  /jobs/{id}   -> {job_id, status, phase, result?, error?}
+    POST /jobs/{id}/challenge  {challenge_id, code}  -> {result: accepted|expired|rejected}
     GET  /health      -> {ok, busy, queued}
 
 Auth is `Authorization: Bearer $SANDBOX_TOKEN` on /jobs. The app (apps/web,
@@ -19,7 +20,9 @@ Both live on the in-memory job until the run ends and are then deleted;
 `GET /jobs/{id}` never returns them and nothing logs them. Nothing here reads a
 login or a card from the environment. A manual session does not take a card on
 the job: the shopper submits one later to the viewer, and that value is typed
-into the merchant form and then discarded.
+into the merchant form and then discarded. An operator one-time code posted to
+`/challenge` is typed into the store field and then discarded: it is not stored
+on the job, not logged, and not returned.
 
 One job at a time, on purpose: one browser, one card, and a cart tied to a
 session. Jobs live in memory. A restart loses them, and the app reads a 404
@@ -146,6 +149,7 @@ _FIELD_CODE = {
     "phone": "invalid_shopper", "complement": "invalid_shopper",
     "pan": "invalid_card", "cvv": "invalid_card", "exp_month": "invalid_card",
     "exp_year": "invalid_card", "holder": "invalid_card", "kind": "invalid_card",
+    "code": "invalid_code", "challenge_id": "invalid_challenge",
     "name": "invalid_item", "quantity": "invalid_item", "sku": "invalid_item", "url": "invalid_item", "items": "invalid_item",
     "flow": "invalid_flow", "mode": "invalid_flow",
     "order_id": "invalid_order", "buyer": "invalid_order", "escrow_deadline": "invalid_order",
@@ -295,6 +299,34 @@ async def create(body: JobIn) -> dict:
 class ShopperAnswer(BaseModel):
     field_ref: str = Field(min_length=1, max_length=80)
     value: str = Field(min_length=1, max_length=200)
+
+
+class ChallengeCode(BaseModel):
+    # A 422 must name the field, never the code the operator typed.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    challenge_id: str = Field(min_length=1, max_length=80)
+    code: str = Field(pattern=r"^\d{4,8}$", repr=False)
+
+    def __repr__(self) -> str:
+        return "ChallengeCode(<redacted>)"
+
+    __str__ = __repr__
+
+
+@app.post("/jobs/{job_id}/challenge", dependencies=[Depends(auth)])
+async def challenge(job_id: str, body: ChallengeCode, authorization: str = Header(default="")) -> dict:
+    """Relay one code into the open otp field. The response is only the result."""
+    auth(authorization)
+    from coto_real import relay_otp
+
+    result = await relay_otp(
+        jobs.get(job_id),
+        body.challenge_id,
+        body.code,
+        now_ms=int(time.time() * 1000),
+    )
+    return {"result": result}
 
 
 @app.post("/jobs/{job_id}/answer", dependencies=[Depends(auth)])
