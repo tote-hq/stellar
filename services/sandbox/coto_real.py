@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import hmac
 import os
+import re
 import secrets
 import time
 from typing import Awaitable, Callable
@@ -33,6 +34,8 @@ _CHALLENGE_LABELS = {
 # otp and bank_push have no screen to keep open, so five minutes is the store's
 # default when the page states none. The others use the ten-minute ceiling.
 _SHORT_CHALLENGE_MS = 5 * 60_000
+# Attempts against one challenge id. The count is what the job stores, never the code.
+OTP_ATTEMPT_LIMIT = 5
 
 
 def _open_challenge(kind: str, now: int, *, label: str, field_ref=None, options=None) -> dict:
@@ -83,6 +86,53 @@ def public_job(job: dict) -> dict:
     if isinstance(challenge, dict):
         out["challenge"] = _public_challenge(challenge)
     return out
+
+
+def _attempt_bucket(job: dict) -> dict:
+    bucket = job.get("challenge_attempts")
+    if not isinstance(bucket, dict):
+        bucket = {}
+        job["challenge_attempts"] = bucket
+    return bucket
+
+
+async def relay_otp(job, challenge_id: str, code: str, *, now_ms: int) -> str:
+    """Type a one-time code into the open otp field, or refuse it.
+
+    Returns accepted, expired, or rejected. The code stays a local: the job
+    records how many attempts this challenge id has used, and nothing else.
+    """
+    if not isinstance(job, dict) or not isinstance(challenge_id, str) or not challenge_id:
+        return "rejected"
+    if not isinstance(code, str) or re.fullmatch(r"\d{4,8}", code) is None:
+        return "rejected"
+    challenge = job.get("challenge")
+    if not isinstance(challenge, dict):
+        return "rejected"
+    if job.get("status") != "running" or job.get("phase") != "needs_human":
+        return "rejected"
+    if challenge.get("kind") != "otp" or challenge.get("audience") != "operator":
+        return "rejected"
+    if challenge.get("id") != challenge_id:
+        return "rejected"
+    expires = challenge.get("expires_at")
+    if not isinstance(expires, int) or now_ms >= expires:
+        return "expired"
+    bucket = _attempt_bucket(job)
+    used = bucket.get(challenge_id, 0)
+    if type(used) is not int or used >= OTP_ATTEMPT_LIMIT:
+        return "rejected"
+    from coto_live import bound_job_page, fill_otp
+
+    page = bound_job_page(str(job.get("job_id") or ""))
+    field_ref = challenge.get("field_ref")
+    if page is None or not isinstance(field_ref, str):
+        return "rejected"
+    if not await fill_otp(page, field_ref, code):
+        return "rejected"
+    bucket[challenge_id] = used + 1
+    return "accepted"
+
 
 Log = Callable[[str], None]
 Now = Callable[[], int]
@@ -235,41 +285,72 @@ def _leave_challenge(job) -> None:
     job.pop("challenge", None)
 
 
+async def _otp_field_ref(driver) -> str | None:
+    page = getattr(driver, "page", None)
+    if page is None:
+        return None
+    from coto_live import locate_otp_field
+
+    try:
+        ref = await locate_otp_field(page)
+    except Exception:
+        return None
+    if isinstance(ref, str) and ref:
+        return ref
+    return None
+
+
 async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, origin) -> dict:
+    from coto_live import bind_job_page, unbind_job_page
+
     job["status"] = "running"
     job["phase"] = "needs_human"
     start = now_ms()
     kind = await _read_kind(driver)
-    job["challenge"] = _open_challenge(kind, start, label=_CHALLENGE_LABELS.get(kind, _CHALLENGE_LABELS["unknown"]))
+    field_ref = await _otp_field_ref(driver) if kind == "otp" else None
+    job["challenge"] = _open_challenge(
+        kind,
+        start,
+        label=_CHALLENGE_LABELS.get(kind, _CHALLENGE_LABELS["unknown"]),
+        field_ref=field_ref,
+    )
+    page = getattr(driver, "page", None)
+    job_id = str(job.get("job_id") or "")
+    try:
+        if page is not None and job_id:
+            bind_job_page(job_id, page)
 
-    def deadline() -> int:
-        return _human_deadline(job, start)
+        def deadline() -> int:
+            return _human_deadline(job, start)
 
-    job["viewer_exp"] = deadline()
-    if token:
-        url = viewer_url(str(job.get("job_id") or ""), token, origin, job["viewer_exp"], part="screen")
-        log(f"phase={where} code=needs_human admin_viewer_url={url}")
-    else:
-        log(f"phase={where} code=needs_human")
-    while now_ms() < deadline():
         job["viewer_exp"] = deadline()
-        await sleep(POLL_S)
-        polled = await driver.poll(where)
-        if polled.get("placed"):
-            _leave_challenge(job)
-            return _placed(str(polled["placed"]), phases)
-        if polled.get("declined"):
-            _leave_challenge(job)
-            return _fail("payment", "payment_declined", phases, "declined")
-        if polled.get("fail"):
-            _leave_challenge(job)
-            return _fail(where, str(polled["fail"]), phases)
-        if polled.get("cleared"):
-            _leave_challenge(job)
-            return {"cleared": True}
-    log(f"phase={where} code=needs_human_timeout")
-    _leave_challenge(job)
-    return _fail(where, "needs_human_timeout", phases)
+        if token:
+            url = viewer_url(str(job.get("job_id") or ""), token, origin, job["viewer_exp"], part="screen")
+            log(f"phase={where} code=needs_human admin_viewer_url={url}")
+        else:
+            log(f"phase={where} code=needs_human")
+        while now_ms() < deadline():
+            job["viewer_exp"] = deadline()
+            await sleep(POLL_S)
+            polled = await driver.poll(where)
+            if polled.get("placed"):
+                _leave_challenge(job)
+                return _placed(str(polled["placed"]), phases)
+            if polled.get("declined"):
+                _leave_challenge(job)
+                return _fail("payment", "payment_declined", phases, "declined")
+            if polled.get("fail"):
+                _leave_challenge(job)
+                return _fail(where, str(polled["fail"]), phases)
+            if polled.get("cleared"):
+                _leave_challenge(job)
+                return {"cleared": True}
+        log(f"phase={where} code=needs_human_timeout")
+        _leave_challenge(job)
+        return _fail(where, "needs_human_timeout", phases)
+    finally:
+        if job_id:
+            unbind_job_page(job_id)
 
 
 async def _shopper(job, driver, where, phases, now_ms, sleep, log, ask: dict) -> dict:
@@ -427,3 +508,6 @@ async def coto_real_worker(job: dict) -> None:
         job.pop("delivery", None)
         job.pop("_delivery_input", None)
         job.pop("card", None)
+        from coto_live import unbind_job_page
+
+        unbind_job_page(str(job.get("job_id") or ""))

@@ -81,6 +81,97 @@ async def _locator_visible(locator) -> bool:
         return False
 
 
+_OTP_SUBMIT = re.compile(
+    r"continuar|confirmar|enviar|aceptar|verificar|ingresar|validar|listo",
+    re.I,
+)
+# job id -> the page the live run is driving. Not the job dict: a code typed
+# into that page must not become a value on the job.
+_JOB_PAGES: dict[str, object] = {}
+
+
+def bind_job_page(job_id: str, page) -> None:
+    if job_id and page is not None:
+        _JOB_PAGES[str(job_id)] = page
+
+
+def unbind_job_page(job_id: str) -> None:
+    _JOB_PAGES.pop(str(job_id), None)
+
+
+def bound_job_page(job_id: str):
+    return _JOB_PAGES.get(str(job_id))
+
+
+def _iframe_selector(name: str) -> str:
+    escaped = name.replace("\\", "\\\\").replace('"', '\\"')
+    return f'iframe[name="{escaped}"]'
+
+
+async def locate_otp_field(page) -> str | None:
+    """Handle for the one-time-code input. A handle, never the code itself."""
+    if await _locator_visible(page.get_by_label(_OTP_LABEL)):
+        return "page"
+    frames = getattr(page, "frames", None)
+    if not frames:
+        return None
+    index = 0
+    for frame in list(frames):
+        # The main frame is also in page.frames. Its parent is None.
+        if getattr(frame, "parent_frame", "absent") is None:
+            continue
+        try:
+            visible = await _locator_visible(frame.get_by_label(_OTP_LABEL))
+        except Exception:
+            visible = False
+        if not visible:
+            index += 1
+            continue
+        name = getattr(frame, "name", "") or ""
+        if isinstance(name, str) and name:
+            return "frame:" + _iframe_selector(name)
+        return f"frame:iframe >> nth={index}"
+    return None
+
+
+async def fill_otp(page, field_ref: str, code: str) -> bool:
+    """Type the code into the field the handle names, then submit it.
+
+    The code is the argument to locator.fill and is not written anywhere else.
+    """
+    if page is None or not isinstance(field_ref, str) or not field_ref:
+        return False
+    target = page
+    if field_ref.startswith("frame:"):
+        selector = field_ref[len("frame:"):]
+        if not selector or not hasattr(page, "frame_locator"):
+            return False
+        target = page.frame_locator(selector)
+    try:
+        box = target.get_by_label(_OTP_LABEL)
+        if not await _locator_visible(box):
+            return False
+        await box.first.fill(code)
+    except Exception:
+        return False
+    await _submit_otp(target, box)
+    return True
+
+
+async def _submit_otp(target, box) -> None:
+    try:
+        button = target.get_by_role("button", name=_OTP_SUBMIT)
+        if await _locator_visible(button):
+            await button.first.click()
+            return
+    except Exception:
+        pass
+    try:
+        await box.first.press("Enter")
+    except Exception:
+        return
+
+
 async def _body_text(page) -> str:
     try:
         return await page.locator("body").inner_text()
