@@ -18,6 +18,8 @@ import time
 from typing import Awaitable, Callable
 
 POLL_S = 1.0
+# A bank-app approval has nothing to type. The page is re-read on this cadence.
+BANK_PUSH_POLL_S = 3.0
 NEEDS_HUMAN_MS = 60_000
 NEEDS_SHOPPER_MS = 600_000
 # Fetch-to-connect only. How long the screen stays up is the socket, not this window.
@@ -36,6 +38,9 @@ _CHALLENGE_LABELS = {
 _SHORT_CHALLENGE_MS = 5 * 60_000
 # Attempts against one challenge id. The count is what the job stores, never the code.
 OTP_ATTEMPT_LIMIT = 5
+# While a challenge is open, the admin screen is only for what a person does on the page.
+_SCREEN_KINDS = {"captcha", "card", "unknown"}
+_RESUME_KINDS = _SCREEN_KINDS
 
 
 def _open_challenge(kind: str, now: int, *, label: str, field_ref=None, options=None) -> dict:
@@ -134,6 +139,37 @@ async def relay_otp(job, challenge_id: str, code: str, *, now_ms: int) -> str:
     return "accepted"
 
 
+def request_resume(job) -> str:
+    """Ask the worker to look at the page again. Accepted or rejected, nothing else.
+
+    The worker reclassifies before it acts. This only arms that look.
+    """
+    if not isinstance(job, dict):
+        return "rejected"
+    if job.get("status") != "running" or job.get("phase") != "needs_human":
+        return "rejected"
+    challenge = job.get("challenge")
+    if not isinstance(challenge, dict) or challenge.get("kind") not in _RESUME_KINDS:
+        return "rejected"
+    job["resume_requested"] = True
+    return "accepted"
+
+
+def _set_sealed(driver, sealed: bool) -> None:
+    """A card challenge reads nothing: no text, and no shot, trace or recording."""
+    targets = [driver, getattr(driver, "live", None), getattr(driver, "page", None)]
+    live = getattr(driver, "live", None)
+    if live is not None:
+        targets.append(getattr(live, "page", None))
+    for obj in targets:
+        if obj is None:
+            continue
+        try:
+            setattr(obj, "_card_sealed", sealed)
+        except Exception:
+            continue
+
+
 Log = Callable[[str], None]
 Now = Callable[[], int]
 Sleep = Callable[[float], Awaitable[None]]
@@ -161,8 +197,15 @@ def screen_open(job) -> bool:
 
 
 def issue_screen_ticket(job, now: int) -> str | None:
-    """Single-use, job-bound ticket. A fresh one is issued on every open click."""
+    """Single-use, job-bound ticket. A fresh one is issued on every open click.
+
+    With no challenge open, phase does not matter. An open otp or bank_push
+    has nothing to do on the screen, so it is refused.
+    """
     if not screen_open(job):
+        return None
+    challenge = job.get("challenge")
+    if isinstance(challenge, dict) and challenge.get("kind") not in _SCREEN_KINDS:
         return None
     dead = [key for key, (_job_id, exp) in _SCREEN_TICKETS.items() if exp <= now]
     for key in dead:
@@ -300,6 +343,61 @@ async def _otp_field_ref(driver) -> str | None:
     return None
 
 
+async def _look(driver, where: str) -> dict:
+    """One non-clicking read. Placed, declined and fail pass through."""
+    polled = await driver.poll(where)
+    if polled.get("placed") or polled.get("declined") or polled.get("fail"):
+        return polled
+    if polled.get("cleared"):
+        return {"left": True}
+    return {"waiting": True}
+
+
+async def _watch_bank(driver) -> dict:
+    """Re-read a 3DS page. The live driver looks once and does not click."""
+    observe = getattr(driver, "observe_bank", None)
+    if observe is not None:
+        return await observe()
+    return await _look(driver, "payment")
+
+
+async def _switch_kind(job, driver, state: dict, new_kind: str, now: int) -> None:
+    """The page is a different stop. Open that challenge. Do not click."""
+    field_ref = await _otp_field_ref(driver) if new_kind == "otp" else None
+    job["status"] = "running"
+    job["phase"] = "needs_shopper" if new_kind == "question" else "needs_human"
+    job["challenge"] = _open_challenge(
+        new_kind,
+        now,
+        label=_CHALLENGE_LABELS.get(new_kind, _CHALLENGE_LABELS["unknown"]),
+        field_ref=field_ref,
+    )
+    state["kind"] = new_kind
+    _set_sealed(driver, new_kind == "card")
+
+
+async def _apply_resume(job, driver, where: str, phases, state: dict, now_ms) -> dict | None:
+    """Classify first. The same kind stays open and is not clicked."""
+    open_kind = state["kind"]
+    _set_sealed(driver, False)
+    new_kind = await _read_kind(driver)
+    if new_kind == open_kind:
+        _set_sealed(driver, open_kind == "card")
+        return None
+    looked = await _look(driver, where)
+    if looked.get("placed"):
+        _leave_challenge(job)
+        return _placed(str(looked["placed"]), phases)
+    if looked.get("declined"):
+        _leave_challenge(job)
+        return _fail("payment", "payment_declined", phases, "declined")
+    if looked.get("fail"):
+        _leave_challenge(job)
+        return _fail(where, str(looked["fail"]), phases)
+    await _switch_kind(job, driver, state, new_kind, now_ms())
+    return None
+
+
 async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, origin) -> dict:
     from coto_live import bind_job_page, unbind_job_page
 
@@ -316,9 +414,12 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
     )
     page = getattr(driver, "page", None)
     job_id = str(job.get("job_id") or "")
+    state = {"kind": kind}
     try:
         if page is not None and job_id:
             bind_job_page(job_id, page)
+        # R3: a card form is not read, shot, traced or recorded while it is open.
+        _set_sealed(driver, kind == "card")
 
         def deadline() -> int:
             return _human_deadline(job, start)
@@ -331,7 +432,31 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
             log(f"phase={where} code=needs_human")
         while now_ms() < deadline():
             job["viewer_exp"] = deadline()
-            await sleep(POLL_S)
+            interval = BANK_PUSH_POLL_S if state["kind"] == "bank_push" else POLL_S
+            await sleep(interval)
+            if job.pop("resume_requested", False):
+                resumed = await _apply_resume(job, driver, where, phases, state, now_ms)
+                if resumed is not None:
+                    return resumed
+                continue
+            if state["kind"] == "card":
+                continue
+            if state["kind"] == "bank_push":
+                observed = await _watch_bank(driver)
+                if observed.get("placed"):
+                    _leave_challenge(job)
+                    return _placed(str(observed["placed"]), phases)
+                if observed.get("declined"):
+                    _leave_challenge(job)
+                    return _fail("payment", "payment_declined", phases, "declined")
+                if observed.get("fail"):
+                    _leave_challenge(job)
+                    return _fail(where, str(observed["fail"]), phases)
+                if observed.get("left"):
+                    new_kind = await _read_kind(driver)
+                    if new_kind != "bank_push":
+                        await _switch_kind(job, driver, state, new_kind, now_ms())
+                continue
             polled = await driver.poll(where)
             if polled.get("placed"):
                 _leave_challenge(job)
@@ -349,6 +474,7 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
         _leave_challenge(job)
         return _fail(where, "needs_human_timeout", phases)
     finally:
+        _set_sealed(driver, False)
         if job_id:
             unbind_job_page(job_id)
 

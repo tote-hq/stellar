@@ -390,6 +390,21 @@ export function cotoShopperBody(
 
 const HIDDEN_STATUS = new Set(['viewerUrl', 'adminViewerUrl', 'ticket', 'formUrl', 'formUrls']);
 
+/** Fields a worker job may carry that the shopper status must not. */
+export function statusLeak(job: {
+  challenge?: unknown;
+  viewerUrl?: unknown;
+  adminViewerUrl?: unknown;
+  ticket?: unknown;
+}): Record<string, unknown> {
+  return {
+    challenge: job.challenge,
+    viewerUrl: job.viewerUrl,
+    adminViewerUrl: job.adminViewerUrl,
+    ticket: job.ticket,
+  };
+}
+
 function shopperChallenge(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const row = value as Record<string, unknown>;

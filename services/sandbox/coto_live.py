@@ -498,6 +498,9 @@ class LiveCotoDriver:
             return False
 
     async def poll(self, where: str | None = None) -> dict:
+        # A card challenge is sealed: the wait must not read the page (R3).
+        if getattr(self, "_card_sealed", False):
+            return {"waiting": True}
         # Delivery stays open until the pickup or address screen is actually done.
         # Payment signals (an order id, a decline, a one-time code) must not clear it.
         if where == "delivery":
@@ -570,10 +573,27 @@ class LiveCotoDriver:
         return raw is True
 
     async def _page_text(self) -> str:
+        if getattr(self, "_card_sealed", False):
+            return ""
         try:
             return await self.page.locator("body").inner_text()
         except Exception:
             return ""
+
+    async def observe_bank(self) -> dict:
+        """One look at a 3DS page. No click and no second read of the text."""
+        if getattr(self, "_card_sealed", False):
+            return {"waiting": True}
+        text = await self._page_text()
+        match = re.search(r"(?:pedido|orden)\s*(?:n[°ºo]\.?)?\s*(\d{5,})", text, re.I)
+        if match:
+            return {"placed": match.group(1)}
+        low = text.lower()
+        if "rechazad" in low or "no se pudo cobrar" in low:
+            return {"declined": True}
+        if not await _has_text_input(self.page) and _BANK_PUSH.search(text):
+            return {"waiting": True}
+        return {"left": True}
 
     def _on_cart(self) -> bool:
         try:
@@ -610,10 +630,7 @@ class LiveCotoDriver:
         return chosen
 
     async def _order_id(self) -> str | None:
-        try:
-            text = await self.page.locator("body").inner_text()
-        except Exception:
-            return None
+        text = await self._page_text()
         match = re.search(r"(?:pedido|orden)\s*(?:n[°ºo]\.?)?\s*(\d{5,})", text, re.I)
         return match.group(1) if match else None
 
@@ -629,10 +646,7 @@ class LiveCotoDriver:
             return False
 
     async def _declined(self) -> bool:
-        try:
-            text = (await self.page.locator("body").inner_text()).lower()
-        except Exception:
-            return False
+        text = (await self._page_text()).lower()
         return "rechazad" in text or "no se pudo cobrar" in text
 
 

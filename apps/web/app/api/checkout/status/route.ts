@@ -26,7 +26,7 @@ import { createHash } from 'node:crypto';
 
 import { cotoDemoPayRecord, cotoRealRecord, settleBasis } from '../../../../lib/checkout/coto-guard.ts';
 import { adminStore } from '../../../../lib/admin/store.ts';
-import { COTO_REAL_WAIT, cotoRealOutcome, cotoShopperBody, shopperCopy, shopperPrompt, type ShopperPrompt } from '../../../../lib/checkout/coto-real.ts';
+import { COTO_REAL_WAIT, cotoRealOutcome, cotoShopperBody, shopperCopy, shopperPrompt, shopperStatus, statusLeak, type ShopperPrompt } from '../../../../lib/checkout/coto-real.ts';
 import { readOrder, refundOrder, settleOrder } from '../../../../lib/checkout/escrow-server.ts';
 import { refundReason } from '../../../../lib/checkout/failure.ts';
 import { checkoutAlert, resolverFailureCode, resolverLogLine } from '../../../../lib/checkout/resolver-alert.ts';
@@ -51,9 +51,12 @@ function reply(
   stage: StatusResponse['stage'],
   note?: string | null,
   prompt?: ShopperPrompt | null,
+  leak?: Record<string, unknown>,
 ): Response {
   if (cotoRealRecord(rec)) {
-    return Response.json(cotoShopperBody(rec, stage, note ?? null, prompt), { headers: { 'cache-control': 'no-store' } });
+    const body = cotoShopperBody(rec, stage, note ?? null, prompt);
+    const shown = leak ? shopperStatus({ ...body, ...leak }) : body;
+    return Response.json(shown, { headers: { 'cache-control': 'no-store' } });
   }
   const res: StatusResponse = {
     orderId: rec.orderId,
@@ -114,6 +117,7 @@ export async function GET(req: Request): Promise<Response> {
   let finished: 'settle' | 'refund' | null = null;
   let note: string | null = null;
   let prompt: ShopperPrompt | null = null;
+  let leak: Record<string, unknown> | undefined;
   if (rec.jobId === 'none') {
     finished = 'refund';
     if (cotoRealRecord(rec)) rec.error = rec.error ?? shopperCopy(null);
@@ -122,6 +126,7 @@ export async function GET(req: Request): Promise<Response> {
       const job = await readJob(rec.jobId);
       rec.phase = job.phase;
       if (cotoRealRecord(rec)) {
+        leak = statusLeak(job);
         const decision = cotoRealOutcome({
           status: job.status,
           payment: job.result?.payment ?? null,
@@ -226,7 +231,7 @@ export async function GET(req: Request): Promise<Response> {
   if (!finished || closing.has(orderId)) {
     noteAlert(rec);
     await store.set(rec);
-    return reply(rec, 'shopping', note, prompt);
+    return reply(rec, 'shopping', note, prompt, leak);
   }
 
   if (cotoRealRecord(rec)) {
