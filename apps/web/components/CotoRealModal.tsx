@@ -6,7 +6,7 @@ import type { Cart } from '@changuito/mcp/types';
 
 import { canonicalCity } from '../lib/agent/early-ask.ts';
 import { challengeScreen } from '../lib/checkout/challenge-screen.ts';
-import { COTO_REAL_KIND, HOME_MINIMUM_CENTAVOS, HOME_MINIMUM_COPY } from '../lib/checkout/coto-real.ts';
+import { COTO_REAL_KIND } from '../lib/checkout/coto-real.ts';
 import { CheckoutModeScreen } from './CheckoutModal';
 import { OpenConfirmationPending, submitOpen } from '../lib/checkout/open-submission.ts';
 import { fetchAs } from '../lib/fetch-as.ts';
@@ -45,6 +45,7 @@ export function CotoRealModal({
   const [complement, setComplement] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [quote, setQuote] = useState<QuoteView | null>(null);
   const quoteEpoch = useRef(0);
   const dropQuote = () => {
@@ -107,15 +108,22 @@ export function CotoRealModal({
         setLive(body);
         if (body.note) setNote(body.note);
         setPrompt(body.prompt ?? null);
-        if (body.error) setError(body.error);
+        if (body.error) {
+          setError(body.error);
+          setErrorCode(null);
+        }
         if (body.stage === 'done') {
           const done = modalCopy(lang).done(body.storeOrderId ?? '');
           setNote(done);
           setError(null);
+          setErrorCode(null);
         }
         if (body.stage === 'refunded') setNote(null);
       } catch {
-        if (!stop) setError(modalCopy(lang).failed);
+        if (!stop) {
+          setError(modalCopy(lang).failed);
+          setErrorCode(null);
+        }
       }
     };
     void pull();
@@ -131,6 +139,7 @@ export function CotoRealModal({
     setQuote(null);
     setBusy(true);
     setError(null);
+    setErrorCode(null);
     try {
       const res = await fetch('/api/checkout/quote', {
         method: 'POST',
@@ -147,11 +156,12 @@ export function CotoRealModal({
           sessionId,
         }),
       });
-      const body = (await res.json()) as QuoteView & { error?: string };
+      const body = (await res.json()) as QuoteView & { error?: string; code?: string };
       if (mine !== quoteEpoch.current) return;
       if (!res.ok) {
         setQuote(null);
         setError(body.error ?? copy.failed);
+        setErrorCode(typeof body.code === 'string' ? body.code : null);
         return;
       }
       setQuote(body);
@@ -159,6 +169,7 @@ export function CotoRealModal({
       if (mine !== quoteEpoch.current) return;
       setQuote(null);
       setError(copy.failed);
+      setErrorCode(null);
     } finally {
       if (mine === quoteEpoch.current) setBusy(false);
     }
@@ -167,10 +178,12 @@ export function CotoRealModal({
   async function lock() {
     if (!quote?.orderId || !wallet.address) {
       setError(copy.signIn);
+      setErrorCode(null);
       return;
     }
     setBusy(true);
     setError(null);
+    setErrorCode(null);
     try {
       const tx = await wallet.openEscrow({
         orderId: quote.orderId,
@@ -191,6 +204,7 @@ export function CotoRealModal({
       const body = (await res.json()) as { error?: string; note?: string | null };
       if (!res.ok) {
         setError(body.error ?? copy.failed);
+        setErrorCode(null);
         return;
       }
       setOrderId(quote.orderId);
@@ -198,6 +212,7 @@ export function CotoRealModal({
       setNote(body.note ?? copy.working);
     } catch (err) {
       setError(err instanceof OpenConfirmationPending ? copy.pending : err instanceof Error && err.message ? err.message : copy.failed);
+      setErrorCode(null);
     } finally {
       setBusy(false);
     }
@@ -340,7 +355,7 @@ export function CotoRealModal({
             !quote?.orderId ||
             !city.trim() ||
             (fulfillment === 'home' &&
-              (!street.trim() || !number.trim() || (quote?.cotoTicketCentavos ?? 0) < HOME_MINIMUM_CENTAVOS))
+              (!street.trim() || !number.trim() || (quote?.cotoTicketCentavos ?? 0) < (quote?.homeMinimumCentavos ?? 3_000_000)))
           }
           onClick={() => void lock()}
         >
@@ -356,9 +371,9 @@ export function CotoRealModal({
             </button>
           </>
         ) : null}
-        {error === HOME_MINIMUM_COPY ? (
+        {error && errorCode === 'home_minimum' ? (
           <p role="alert" data-testid="checkout-home-minimum">
-            {HOME_MINIMUM_COPY}
+            {error}
           </p>
         ) : error ? (
           <p role="alert" data-testid="coto-real-error">
@@ -445,6 +460,7 @@ interface QuoteView {
   gapCentavos: number;
   feeCentavos: number;
   shippingProvisionCentavos?: number;
+  homeMinimumCentavos?: number;
   amountDisplay: string;
 }
 

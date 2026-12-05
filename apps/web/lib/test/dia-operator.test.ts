@@ -3,7 +3,6 @@ import { after, before, describe, it, mock } from 'node:test';
 
 import { Keypair } from '@stellar/stellar-sdk';
 
-import { HOME_MINIMUM_COPY } from '../checkout/minimums.ts';
 import { checkoutStore } from '../checkout/store.ts';
 import { __setConfigForTests } from '../config.ts';
 import { __setCotoAdmitForTests } from '../checkout/coto-admit.ts';
@@ -236,8 +235,63 @@ describe('Día operator DO-06 DO-08 DO-09', () => {
     });
     assert.equal(home.status, 400);
     const homeBody = await home.json();
-    assert.equal(homeBody.error, HOME_MINIMUM_COPY);
+    assert.equal(homeBody.error, 'El envío a domicilio arranca en $ 30.000. Podés sumar productos o retirar en una sucursal.');
     const stored = await checkoutStore().listByBuyer(BUYER);
     assert.equal(stored.length, before + 2);
+  });
+
+  it('HM-07 absent Día floor refuses home below $ 12.000, then the cap, and pickup is not that error', async () => {
+    __resetOperatorPoolForTests();
+    __setOperatorAvailableForTests(null);
+    __setConfigForTests({
+      checkout: {
+        dia: { mode: 'operator' },
+        caps: { dia: { per_order_centavos: 0, daily_centavos: 0 }, coto: { per_order_centavos: 0, daily_centavos: 0 } },
+      },
+    });
+    const sentence = 'El envío a domicilio arranca en $ 12.000. Podés sumar productos o retirar en una sucursal.';
+    const before = (await checkoutStore().listByBuyer(BUYER)).length;
+    const below = await ask({ cart: diaCart(1_199_999), location: { postalCode: '1425' }, fulfillment: 'home' });
+    assert.equal(below.status, 400);
+    const belowBody = await below.json();
+    assert.equal(belowBody.code, 'home_minimum');
+    assert.equal(belowBody.error, sentence);
+    assert.equal((await checkoutStore().listByBuyer(BUYER)).length, before);
+
+    const at = await ask({ cart: diaCart(1_200_000), location: { postalCode: '1425' }, fulfillment: 'home' });
+    assert.equal(at.status, 400);
+    const atBody = await at.json();
+    assert.equal(atBody.error, 'Día no está tomando pedidos ahora.');
+    assert.notEqual(atBody.code, 'home_minimum');
+    assert.equal(atBody.error.includes('$ 12.000'), false);
+    assert.equal((await checkoutStore().listByBuyer(BUYER)).length, before);
+
+    const pickup = await ask({ cart: diaCart(1), location: { postalCode: '1425' }, fulfillment: 'pickup' });
+    const pickupBody = await pickup.json();
+    assert.notEqual(pickupBody.code, 'home_minimum');
+    assert.notEqual(pickupBody.error, sentence);
+  });
+
+  it('HM-08 a Día floor of 500_000 refuses the centavo below it', async () => {
+    __resetOperatorPoolForTests();
+    __setOperatorAvailableForTests(null);
+    __setConfigForTests({
+      checkout: {
+        dia: { mode: 'operator', home_minimum_centavos: 500_000 },
+        caps: { dia: CAPS, coto: CAPS },
+      },
+    });
+    const below = await ask({ cart: diaCart(499_999), location: { postalCode: '1425' }, fulfillment: 'home' });
+    assert.equal(below.status, 400);
+    const belowBody = await below.json();
+    assert.equal(belowBody.code, 'home_minimum');
+    assert.match(belowBody.error, /\$ 5\.000/);
+    assert.equal(String(belowBody.error).includes('$ 5.000,50'), false);
+
+    const at = await ask({ cart: diaCart(500_000), location: { postalCode: '1425' }, fulfillment: 'home' });
+    assert.equal(at.status, 200);
+    const atBody = await at.json();
+    assert.notEqual(atBody.code, 'home_minimum');
+    assert.equal(typeof atBody.orderId, 'string');
   });
 });

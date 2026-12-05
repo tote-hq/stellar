@@ -30,7 +30,7 @@ import { NO_DELIVERY, quoteShipping, type ShippingLocation } from '../../../../l
 import { checkoutStore } from '../../../../lib/checkout/store.ts';
 import { checkoutConfig, getConfig, memberFlow, retailerSearch } from '../../../../lib/config.ts';
 import { fulfillmentFor, operatorAvailable } from '../../../../lib/checkout/mode.ts';
-import { DIA_HOME_MINIMUM_CENTAVOS, DIA_HOME_MINIMUM_COPY } from '../../../../lib/checkout/minimums.ts';
+import { homeMinimumCopy } from '../../../../lib/checkout/minimums.ts';
 import { orderFitsCaps } from '../../../../lib/checkout/operator-pool.ts';
 import { manualAvailable, manualMember, manualStatus } from '../../../../lib/checkout/manual-server.ts';
 import { MANUAL_KIND, SERVICE_FEE_CENTS, SERVICE_FEE_UNITS, serviceOrderId, VIEWER_SECONDS } from '../../../../lib/checkout/manual-policy.ts';
@@ -170,8 +170,9 @@ export async function POST(req: Request): Promise<Response> {
   // Home minimum and caps are decided before anything is stored. Unset caps
   // read 0, so a Día operator quote is refused until a person sets them.
   if (operator) {
-    if (fulfillment === 'home' && cart.total.centavos < DIA_HOME_MINIMUM_CENTAVOS) {
-      return Response.json({ error: DIA_HOME_MINIMUM_COPY }, { status: 400 });
+    const floor = dia.row.dia.homeMinimumCentavos;
+    if (fulfillment === 'home' && cart.total.centavos < floor) {
+      return Response.json({ error: homeMinimumCopy(floor), code: 'home_minimum' }, { status: 400 });
     }
     if (!orderFitsCaps('dia', cart.total.centavos, {
       perOrder: dia.row.caps.dia.per_order_centavos,

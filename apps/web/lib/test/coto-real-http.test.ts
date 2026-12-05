@@ -10,19 +10,20 @@ mock.module('@changuito/mcp/compare', {
       return { async getProduct() { return null; } };
     },
     async priceCotoCart(cartId: string, lines: { id: string; quantity: number }[]) {
+      const unit = cartId === 'hm-below' ? 999_999 : cartId === 'hm-at' ? 1_000_000 : 247_400;
       return {
         retailer: 'coto',
         cartId,
         messages: [],
-        total: { centavos: 247400, display: '$2474,00' },
+        total: { centavos: unit, display: String(unit) },
         lines: lines.map((line, index) => ({
           index,
           skuId: line.id,
           name: 'Leche',
           quantity: line.quantity,
           sellerId: 'coto',
-          unitPrice: { centavos: 247400, display: '$2474,00' },
-          lineTotal: { centavos: 247400 * line.quantity, display: '$2474,00' },
+          unitPrice: { centavos: unit, display: String(unit) },
+          lineTotal: { centavos: unit * line.quantity, display: String(unit * line.quantity) },
           available: true,
         })),
       };
@@ -84,13 +85,17 @@ describe('coto-real quote gates', () => {
     __setConfigForTests(null);
   });
 
-  async function post(body: Record<string, unknown>, turn: ReturnType<typeof snapshotTurn> | undefined) {
+  async function post(
+    body: Record<string, unknown>,
+    turn: ReturnType<typeof snapshotTurn> | undefined,
+    opts?: { cart?: typeof cart; checkout?: Record<string, unknown> },
+  ) {
     const { postCotoRealQuote, __setCotoRealTurnReaderForTests } = await import('../checkout/coto-real-http.ts');
     const { __setCotoAdmitForTests } = await import('../checkout/coto-admit.ts');
     const { __setConfigForTests } = await import('../config.ts');
     // Caps read 0 until a person sets them, and 0 refuses every operator quote.
     __setConfigForTests({
-      checkout: {
+      checkout: opts?.checkout ?? {
         coto: { mode: 'operator' },
         caps: { coto: { per_order_centavos: 100_000_000, daily_centavos: 100_000_000 } },
       },
@@ -101,7 +106,7 @@ describe('coto-real quote gates', () => {
     console.warn = (...args: unknown[]) => {
       logs.push(args);
     };
-    return postCotoRealQuote(ADDRESS, cart, { sessionId: SID, ...body });
+    return postCotoRealQuote(ADDRESS, opts?.cart ?? cart, { sessionId: SID, ...body });
   }
 
   function joined(): string {
@@ -177,5 +182,41 @@ describe('coto-real quote gates', () => {
     assert.equal(notes.includes('missing_card'), false);
     assert.equal(joined().includes('coto-pay gate=card'), false);
     leaked(joined());
+  });
+
+  it('HM-11 a configured Coto floor is checked before the cap', async () => {
+    const { checkoutStore } = await import('../checkout/store.ts');
+    const floor = {
+      coto: { mode: 'operator', home_minimum_centavos: 1_000_000 },
+      caps: { coto: { per_order_centavos: 100_000_000, daily_centavos: 100_000_000 } },
+    };
+    const home = { postalCode: POSTAL, city: 'CABA', fulfillment: 'home', street: STREET, number: NUMBER };
+    const before = (await checkoutStore().listByBuyer(ADDRESS)).length;
+    const below = await post(home, snapshotTurn(), { cart: { ...cart, cartId: 'hm-below' }, checkout: floor });
+    assert.equal(below.status, 400);
+    const belowBody = await below.json();
+    assert.equal(belowBody.code, 'home_minimum');
+    assert.match(belowBody.error, /\$ 10\.000/);
+    assert.notEqual(belowBody.error, 'Ese súper no se puede pagar desde acá.');
+    assert.equal((await checkoutStore().listByBuyer(ADDRESS)).length, before);
+
+    const at = await post(home, snapshotTurn(), { cart: { ...cart, cartId: 'hm-at' }, checkout: floor });
+    assert.equal(at.status, 200);
+    const atBody = await at.json();
+    assert.equal(atBody.homeMinimumCentavos, 1_000_000);
+    assert.notEqual(atBody.code, 'home_minimum');
+
+    const capped = await post(home, snapshotTurn(), {
+      cart: { ...cart, cartId: 'hm-at' },
+      checkout: {
+        coto: { mode: 'operator', home_minimum_centavos: 1_000_000 },
+        caps: { coto: { per_order_centavos: 999_999, daily_centavos: 100_000_000 } },
+      },
+    });
+    assert.equal(capped.status, 400);
+    const cappedBody = await capped.json();
+    assert.equal(cappedBody.error, 'Ese súper no se puede pagar desde acá.');
+    assert.notEqual(cappedBody.code, 'home_minimum');
+    assert.equal(String(cappedBody.error).includes('$ 10.000'), false);
   });
 });

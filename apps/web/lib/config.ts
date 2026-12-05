@@ -16,6 +16,7 @@
  * Reads are cached for 15 seconds per instance, so a flip takes effect
  * within that on every lambda.
  */
+import { COTO_FLOOR_WHEN_ABSENT, DIA_FLOOR_WHEN_ABSENT } from './checkout/minimums.ts';
 import { db, hasDatabase } from './db.ts';
 
 const TTL_MS = 15_000;
@@ -57,8 +58,13 @@ export interface CheckoutCaps {
 }
 
 export interface CheckoutConfig {
-  dia: { mode: DiaCheckoutMode; flow: ManualCheckoutFlow; reason?: CheckoutParseReason };
-  coto: { mode: CotoCheckoutMode; reason?: CheckoutParseReason };
+  dia: {
+    mode: DiaCheckoutMode;
+    flow: ManualCheckoutFlow;
+    reason?: CheckoutParseReason;
+    homeMinimumCentavos: number;
+  };
+  coto: { mode: CotoCheckoutMode; reason?: CheckoutParseReason; homeMinimumCentavos: number };
   mockFail: boolean;
   dualDemo: boolean;
   caps: { dia: CheckoutCaps; coto: CheckoutCaps };
@@ -73,6 +79,8 @@ const CHECKOUT_PATHS = [
   'coto.mode',
   'dia.mode',
   'dia.flow',
+  'dia.home_minimum_centavos',
+  'coto.home_minimum_centavos',
   'mock_fail',
   'dual_demo',
   'caps.coto.per_order_centavos',
@@ -96,13 +104,27 @@ function derivedDiaMode(values: Record<string, unknown>): DiaCheckoutMode {
   return 'dry_run';
 }
 
-function derivedCoto(values: Record<string, unknown>): CheckoutConfig['coto'] {
+function derivedCoto(values: Record<string, unknown>): { mode: CotoCheckoutMode; reason?: CheckoutParseReason } {
   if (flagOn(values, 'sandbox_mock')) return { mode: 'mock' };
   return { mode: 'off', reason: 'not_configured' };
 }
 
 function nonNegative(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+/** A present floor. 0 means home delivery has no goods floor, so a bad value must not become 0. */
+function isHomeFloor(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/**
+ * Absent key: that chain's default. A stored value that is not a non-negative
+ * safe integer uses the same default and does not affect `mode`.
+ */
+function readHomeFloor(chain: unknown, absent: number): number {
+  if (!isRecord(chain) || !('home_minimum_centavos' in chain)) return absent;
+  return isHomeFloor(chain.home_minimum_centavos) ? chain.home_minimum_centavos : absent;
 }
 
 function readCaps(raw: unknown): CheckoutCaps {
@@ -125,7 +147,10 @@ function readDia(
   return { mode: dia.mode as DiaCheckoutMode };
 }
 
-function readCoto(row: Record<string, unknown> | null, values: Record<string, unknown>): CheckoutConfig['coto'] {
+function readCoto(
+  row: Record<string, unknown> | null,
+  values: Record<string, unknown>,
+): { mode: CotoCheckoutMode; reason?: CheckoutParseReason } {
   if (!row || !('coto' in row)) return derivedCoto(values);
   const coto = row.coto;
   if (!isRecord(coto) || !COTO_MODES.includes(coto.mode as CotoCheckoutMode)) {
@@ -154,8 +179,8 @@ export function checkoutConfig(values: Record<string, unknown>, _env: NodeJS.Pro
   const raw = values.checkout;
   if (raw !== undefined && raw !== null && !isRecord(raw)) {
     return {
-      dia: { mode: 'off', flow: 'viewer', reason: 'bad_config' },
-      coto: { mode: 'off', reason: 'bad_config' },
+      dia: { mode: 'off', flow: 'viewer', reason: 'bad_config', homeMinimumCentavos: DIA_FLOOR_WHEN_ABSENT },
+      coto: { mode: 'off', reason: 'bad_config', homeMinimumCentavos: COTO_FLOOR_WHEN_ABSENT },
       mockFail: flagOn(values, 'sandbox_mock_fail'),
       dualDemo: false,
       caps: { dia: { ...ZERO_CAPS }, coto: { ...ZERO_CAPS } },
@@ -163,9 +188,18 @@ export function checkoutConfig(values: Record<string, unknown>, _env: NodeJS.Pro
   }
   const row = isRecord(raw) ? raw : null;
   const capsRaw = row && isRecord(row.caps) ? row.caps : null;
+  const diaChain = row && 'dia' in row ? row.dia : undefined;
+  const cotoChain = row && 'coto' in row ? row.coto : undefined;
   return {
-    dia: { ...readDia(row, values), flow: readFlow(row, values) },
-    coto: readCoto(row, values),
+    dia: {
+      ...readDia(row, values),
+      flow: readFlow(row, values),
+      homeMinimumCentavos: readHomeFloor(diaChain, DIA_FLOOR_WHEN_ABSENT),
+    },
+    coto: {
+      ...readCoto(row, values),
+      homeMinimumCentavos: readHomeFloor(cotoChain, COTO_FLOOR_WHEN_ABSENT),
+    },
     mockFail: readBool(row, 'mock_fail', flagOn(values, 'sandbox_mock_fail')),
     dualDemo: readBool(row, 'dual_demo', flagOn(values, 'chat_dual_checkout_demo')),
     caps: {
@@ -201,11 +235,17 @@ export function validateCheckout(value: unknown): { ok: true } | { ok: false; er
     if ('flow' in value.dia && !FLOWS.includes(value.dia.flow as ManualCheckoutFlow)) {
       return { ok: false, error: 'dia.flow must be viewer, guided or headless' };
     }
+    if ('home_minimum_centavos' in value.dia && !isHomeFloor(value.dia.home_minimum_centavos)) {
+      return { ok: false, error: 'dia.home_minimum_centavos must be a non-negative integer' };
+    }
   }
   if ('coto' in value) {
     if (!isRecord(value.coto)) return { ok: false, error: 'checkout.coto must be an object' };
     if ('mode' in value.coto && !COTO_MODES.includes(value.coto.mode as CotoCheckoutMode)) {
       return { ok: false, error: 'coto.mode must be off, mock or operator' };
+    }
+    if ('home_minimum_centavos' in value.coto && !isHomeFloor(value.coto.home_minimum_centavos)) {
+      return { ok: false, error: 'coto.home_minimum_centavos must be a non-negative integer' };
     }
   }
   if ('mock_fail' in value && typeof value.mock_fail !== 'boolean') {

@@ -112,6 +112,8 @@ const CHECKOUT_PATHS = new Set([
   'coto.mode',
   'dia.mode',
   'dia.flow',
+  'dia.home_minimum_centavos',
+  'coto.home_minimum_centavos',
   'mock_fail',
   'dual_demo',
   'caps.coto.per_order_centavos',
@@ -124,6 +126,11 @@ function isRecord(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+/** Same rule as apps/web/lib/config.ts. 0 is a real floor (no goods minimum), so a bad value is refused rather than stored as 0. */
+function isHomeFloor(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
 function validateCheckout(value) {
   if (!isRecord(value)) return { ok: false, error: 'checkout must be a JSON object' };
   if ('dia' in value) {
@@ -134,11 +141,17 @@ function validateCheckout(value) {
     if ('flow' in value.dia && !FLOWS.has(value.dia.flow)) {
       return { ok: false, error: 'dia.flow must be viewer, guided or headless' };
     }
+    if ('home_minimum_centavos' in value.dia && !isHomeFloor(value.dia.home_minimum_centavos)) {
+      return { ok: false, error: 'dia.home_minimum_centavos must be a non-negative integer' };
+    }
   }
   if ('coto' in value) {
     if (!isRecord(value.coto)) return { ok: false, error: 'checkout.coto must be an object' };
     if ('mode' in value.coto && !COTO_MODES.has(value.coto.mode)) {
       return { ok: false, error: 'coto.mode must be off, mock or operator' };
+    }
+    if ('home_minimum_centavos' in value.coto && !isHomeFloor(value.coto.home_minimum_centavos)) {
+      return { ok: false, error: 'coto.home_minimum_centavos must be a non-negative integer' };
     }
   }
   if ('mock_fail' in value && typeof value.mock_fail !== 'boolean') {
