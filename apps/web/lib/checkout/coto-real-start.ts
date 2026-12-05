@@ -5,19 +5,33 @@
 import { cotoPricer } from '@changuito/mcp/compare';
 
 import { checkoutConfig, getConfig } from '../config.ts';
+import { DEFAULT_TIMEOUT_SECS } from '../order.ts';
 import { readOrder, refundOrder } from './escrow-server.ts';
 import { MISSING_CITY_COPY, cotoShopperBody } from './coto-real.ts';
 import { fulfillmentFor, operatorAvailable, storedFulfillmentRunnable } from './mode.ts';
-import { startCotoRealJob, type CotoRealDelivery, type SandboxItem } from './sandbox.ts';
+import {
+  acquire,
+  release,
+  reportedSnapshot,
+  hydrateReported,
+  type AcquireResult,
+} from './operator-pool.ts';
+import { fetchOperatorAccountIds, startCotoRealJob, type CotoRealDelivery, type SandboxItem } from './sandbox.ts';
 import { checkoutStore, type CheckoutRecord } from './store.ts';
 
-type EscrowOrder = { buyer: string; status: string; amount: bigint; basketHash: string };
+type EscrowOrder = { buyer: string; status: string; amount: bigint; basketHash: string; deadline?: number };
 type EscrowRead = (orderId: string) => Promise<EscrowOrder | null>;
 type EscrowRefund = (orderId: string, order: EscrowOrder) => Promise<string>;
 type JobStart = (
   orderId: string,
   items: SandboxItem[],
-  input: { fulfillment: 'home' | 'pickup'; city: string; delivery?: CotoRealDelivery },
+  input: {
+    fulfillment: 'home' | 'pickup';
+    city: string;
+    delivery?: CotoRealDelivery;
+    accountId?: string;
+    capRemainingCentavos?: number;
+  },
 ) => Promise<string>;
 type CatalogHit = { url?: string } | null;
 type CatalogLookup = (skuId: string) => Promise<CatalogHit>;
@@ -80,6 +94,123 @@ async function refundLocked(rec: CheckoutRecord): Promise<Response> {
   return Response.json(cotoShopperBody(rec, stage, null), { headers: { 'cache-control': 'no-store' } });
 }
 
+function ticketCentavos(rec: CheckoutRecord): number {
+  let total = 0;
+  for (const line of rec.lines) {
+    const value = Number(line.lineTotal);
+    if (Number.isFinite(value)) total += value;
+  }
+  return total;
+}
+
+async function reportedIds(): Promise<readonly string[]> {
+  if ((process.env.SANDBOX_URL ?? '').trim()) {
+    try {
+      const ids = await fetchOperatorAccountIds();
+      await hydrateReported(ids);
+      return ids;
+    } catch (err) {
+      console.error('[checkout] accounts', err instanceof Error ? err.name : 'fetch');
+      return [];
+    }
+  }
+  return reportedSnapshot();
+}
+
+/** A queued or refunded order is a response. `null` means an account is held and the job may start. */
+async function gateOperator(rec: CheckoutRecord, deadlineMs: number): Promise<Response | null> {
+  const row = checkoutConfig(await getConfig(), process.env);
+  const current = fulfillmentFor('coto', { row, manualAvailable: true, operatorAvailable });
+  const result = await acquire('coto', rec.orderId, {
+    reportedIds: await reportedIds(),
+    now: Date.now(),
+    deadlineMs,
+    totalCentavos: ticketCentavos(rec),
+    dailyCentavos: row.caps.coto.daily_centavos,
+    chainOff: current.mode !== 'operator',
+  });
+  return applyHold(rec, result);
+}
+
+async function applyHold(rec: CheckoutRecord, result: AcquireResult): Promise<Response | null> {
+  if (result.kind === 'refund') {
+    for (const id of result.orderIds) {
+      if (id === rec.orderId) continue;
+      const other = await checkoutStore().get(id);
+      if (other && !other.outcome && !other.jobId) await refundLocked(other);
+    }
+    return refundLocked(rec);
+  }
+  if (result.kind === 'queued') {
+    rec.operatorQueuedAt = rec.operatorQueuedAt ?? Date.now();
+    delete rec.operatorAccountId;
+    await checkoutStore().set(rec);
+    return Response.json(cotoShopperBody(rec, 'shopping', null, null, result.position), {
+      headers: { 'cache-control': 'no-store' },
+    });
+  }
+  rec.operatorAccountId = result.accountId;
+  rec.operatorCapRemaining = result.capRemainingCentavos;
+  delete rec.operatorQueuedAt;
+  return null;
+}
+
+async function launchCotoJob(rec: CheckoutRecord, city: string): Promise<Response> {
+  const items = await sandboxItems(rec.lines);
+  try {
+    rec.jobId = await startReal(rec.orderId, items, {
+      fulfillment: rec.fulfillment ?? 'home',
+      city,
+      ...(rec.resolvedAddress ? { delivery: rec.resolvedAddress } : {}),
+      ...(rec.operatorAccountId
+        ? { accountId: rec.operatorAccountId, capRemainingCentavos: rec.operatorCapRemaining ?? 0 }
+        : {}),
+    });
+  } catch (err) {
+    console.error('[checkout/start] coto', err instanceof Error ? err.message : 'start failed');
+    rec.error = 'No pudimos arrancar la compra.';
+    rec.jobId = 'none';
+  }
+  rec.phase = 'queued';
+  rec.startedAt = Date.now();
+  delete rec.operatorQueuedAt;
+  await checkoutStore().set(rec);
+  return Response.json(cotoShopperBody(rec, 'shopping', null), { headers: { 'cache-control': 'no-store' } });
+}
+
+/** Status poll of an order that is still waiting for an account. */
+export async function advanceQueuedOperator(rec: CheckoutRecord): Promise<Response> {
+  const deadlineMs = rec.operatorDeadlineMs ?? rec.createdAt + DEFAULT_TIMEOUT_SECS * 1000;
+  const gate = await gateOperator(rec, deadlineMs);
+  if (gate) return gate;
+  const city = rec.city?.trim() || rec.resolvedAddress?.city?.trim() || '';
+  return launchCotoJob(rec, city);
+}
+
+/**
+ * Free the account after a terminal job the worker still knows about.
+ * A margin failure on the next order refunds through the same path as a
+ * checkout that can no longer run. `unknown` does not free the account.
+ */
+export async function applyOperatorRelease(
+  accountId: string,
+  orderId: string,
+  outcome: string,
+  chargedCentavos = 0,
+  opts?: { now?: number; reportedIds?: readonly string[]; dailyCentavos?: number },
+): Promise<void> {
+  const row = checkoutConfig(await getConfig(), process.env);
+  const result = await release(accountId, orderId, outcome, chargedCentavos, {
+    now: opts?.now,
+    reportedIds: opts?.reportedIds,
+    dailyCentavos: opts?.dailyCentavos ?? row.caps.coto.daily_centavos,
+  });
+  for (const id of result.refundOrderIds) {
+    const waiting = await checkoutStore().get(id);
+    if (waiting && !waiting.outcome && !waiting.jobId) await refundLocked(waiting);
+  }
+}
+
 export async function startCotoRealCheckout(rec: CheckoutRecord, openSig: string | undefined): Promise<Response> {
   if (rec.fulfillmentMode) {
     const row = checkoutConfig(await getConfig(), process.env);
@@ -108,21 +239,15 @@ export async function startCotoRealCheckout(rec: CheckoutRecord, openSig: string
     }
     rec.openSig = openSig ?? rec.openSig;
     rec.mode = 'live';
-    const items = await sandboxItems(rec.lines);
-    try {
-      rec.jobId = await startReal(rec.orderId, items, {
-        fulfillment: rec.fulfillment ?? 'home',
-        city,
-        ...(rec.resolvedAddress ? { delivery: rec.resolvedAddress } : {}),
-      });
-    } catch (err) {
-      console.error('[checkout/start] coto', err instanceof Error ? err.message : 'start failed');
-      rec.error = 'No pudimos arrancar la compra.';
-      rec.jobId = 'none';
+    if (rec.fulfillmentMode?.mode === 'operator') {
+      const deadlineMs = typeof order.deadline === 'number'
+        ? order.deadline * 1000
+        : rec.operatorDeadlineMs ?? rec.createdAt + DEFAULT_TIMEOUT_SECS * 1000;
+      rec.operatorDeadlineMs = deadlineMs;
+      const gate = await gateOperator(rec, deadlineMs);
+      if (gate) return gate;
     }
-    rec.phase = 'queued';
-    rec.startedAt = Date.now();
-    await checkoutStore().set(rec);
+    return launchCotoJob(rec, city);
   }
   return Response.json(cotoShopperBody(rec, 'shopping', null), { headers: { 'cache-control': 'no-store' } });
 }

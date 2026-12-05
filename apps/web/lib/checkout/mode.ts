@@ -10,6 +10,7 @@
  * the three runs the rest of the app already stores.
  */
 import type { CheckoutConfig } from '../config.ts';
+import { chainHasRunnableAccount, poolEngaged } from './operator-pool.ts';
 
 export type CheckoutMode = 'live' | 'demo' | 'mock';
 
@@ -32,26 +33,33 @@ export interface FulfillmentContext {
   /** True when the manual-checkout worker can open a viewer. */
   manualAvailable: boolean;
   /**
-   * Until the operator pool exists, the default is true. Tests set the hook
-   * so a quote can see "no account" without a pool. Busy accounts stay true:
-   * the order queues.
+   * True when a reported account is free or busy. Busy still counts: the
+   * order queues. Tests set the hook so a quote can see "no account"
+   * without seeding the pool. Before any account is registered the default
+   * stays true, which is what the fulfillment tests were written against.
    */
   operatorAvailable: (chain: 'dia' | 'coto') => boolean;
 }
 
 let operatorAvailableOverride: ((chain: 'dia' | 'coto') => boolean) | null = null;
 
-/** Tests only. `null` restores the default (an operator account is available). */
+/** Tests only. `null` restores the pool. An empty pool that was never seeded stays available. */
 export function __setOperatorAvailableForTests(
   next: ((chain: 'dia' | 'coto') => boolean) | null,
 ): void {
   operatorAvailableOverride = next;
 }
 
-/** Default until the account pool lands: an operator account is available. */
+/**
+ * At least one reported account that is not paused or off.
+ * A pool that has not been seeded (no database, no test rows) stays available
+ * so a quote written before the pool still resolves. Once rows exist, a busy
+ * account still counts: the order queues instead of being refused.
+ */
 export function operatorAvailable(chain: 'dia' | 'coto'): boolean {
   if (operatorAvailableOverride) return operatorAvailableOverride(chain);
-  return true;
+  if (!poolEngaged()) return true;
+  return chainHasRunnableAccount(chain);
 }
 
 export function checkoutMode(input: { mock: boolean; manual: boolean }): CheckoutMode {

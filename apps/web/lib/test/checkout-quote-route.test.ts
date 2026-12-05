@@ -270,7 +270,10 @@ describe('POST /api/checkout/quote compare + Coto accept', () => {
       sandbox_mock: true,
       chat_dual_checkout_demo: true,
       retailer_search: { order: ['dia', 'coto'], enabled: { dia: true, coto: true } },
-      checkout: { coto: { mode: 'operator' } },
+      checkout: {
+        coto: { mode: 'operator' },
+        caps: { coto: { per_order_centavos: 100_000_000, daily_centavos: 100_000_000 } },
+      },
     });
     __setCotoAdmitForTests({ flags: async () => true });
     const cotoCart = {

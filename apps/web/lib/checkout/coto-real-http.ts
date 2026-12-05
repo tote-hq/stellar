@@ -13,6 +13,8 @@ import { basketHash, DEFAULT_TIMEOUT_SECS, newOrderId, toHex } from '../order.ts
 import { centsToUnits } from '../stellar.ts';
 import { checkoutConfig, getConfig } from '../config.ts';
 import { fulfillmentFor, operatorAvailable } from './mode.ts';
+import { hydrateReported, orderFitsCaps } from './operator-pool.ts';
+import { fetchOperatorAccountIds } from './sandbox.ts';
 import { checkoutStore } from './store.ts';
 import { quoteRate } from './rate.ts';
 import { admitCotoRequest } from './coto-admit.ts';
@@ -58,6 +60,13 @@ export async function postCotoRealQuote(
     return Response.json({ error: BLOCKED }, { status: 400 });
   }
   const row = checkoutConfig(await getConfig(), process.env);
+  if ((process.env.SANDBOX_URL ?? '').trim()) {
+    try {
+      await hydrateReported(await fetchOperatorAccountIds());
+    } catch (err) {
+      console.error('[checkout] accounts', err instanceof Error ? err.name : 'fetch');
+    }
+  }
   const decided = fulfillmentFor('coto', { row, manualAvailable: true, operatorAvailable });
   if (decided.mode !== 'operator') {
     if (decided.reason) console.warn('[checkout] fulfillment', 'coto', decided.reason);
@@ -133,6 +142,15 @@ export async function postCotoRealQuote(
     fulfillment,
   });
   if (!quoted.ok) return Response.json({ error: quoted.error }, { status: 400 });
+  // Caps are the operator's spend, the ticket, not the USDC lock (ticket + fee).
+  // Unset caps read 0, so an operator quote is refused until a person sets them.
+  if (!orderFitsCaps('coto', quoted.quote.cotoTicketCentavos, {
+    perOrder: row.caps.coto.per_order_centavos,
+    daily: row.caps.coto.daily_centavos,
+  })) {
+    console.warn('[checkout] fulfillment', 'coto', 'cap');
+    return Response.json({ error: BLOCKED }, { status: 400 });
+  }
 
   let rate;
   try {

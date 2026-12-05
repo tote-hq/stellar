@@ -368,6 +368,7 @@ export function cotoShopperBody(
   stage: string,
   note: string | null,
   prompt?: ShopperPrompt | null,
+  queuePosition?: number,
 ): Record<string, unknown> {
   return shopperStatus({
     orderId: rec.orderId,
@@ -385,6 +386,7 @@ export function cotoShopperBody(
     mode: rec.mode ?? 'live',
     alert: null,
     ...(prompt ? { prompt } : {}),
+    ...(typeof queuePosition === 'number' ? { queuePosition } : {}),
   });
 }
 

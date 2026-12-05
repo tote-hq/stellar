@@ -88,7 +88,13 @@ describe('coto-real quote gates', () => {
     const { postCotoRealQuote, __setCotoRealTurnReaderForTests } = await import('../checkout/coto-real-http.ts');
     const { __setCotoAdmitForTests } = await import('../checkout/coto-admit.ts');
     const { __setConfigForTests } = await import('../config.ts');
-    __setConfigForTests({ checkout: { coto: { mode: 'operator' } } });
+    // Caps read 0 until a person sets them, and 0 refuses every operator quote.
+    __setConfigForTests({
+      checkout: {
+        coto: { mode: 'operator' },
+        caps: { coto: { per_order_centavos: 100_000_000, daily_centavos: 100_000_000 } },
+      },
+    });
     __setCotoAdmitForTests({ flags: async () => true });
     __setCotoRealTurnReaderForTests(async () => turn as never);
     logs.length = 0;
