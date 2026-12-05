@@ -5,7 +5,9 @@ import { useEffect, useRef, useState } from 'react';
 import type { Cart } from '@changuito/mcp/types';
 
 import { canonicalCity } from '../lib/agent/early-ask.ts';
+import { challengeScreen } from '../lib/checkout/challenge-screen.ts';
 import { COTO_REAL_KIND, HOME_MINIMUM_CENTAVOS, HOME_MINIMUM_COPY } from '../lib/checkout/coto-real.ts';
+import { CheckoutModeScreen } from './CheckoutModal';
 import { OpenConfirmationPending, submitOpen } from '../lib/checkout/open-submission.ts';
 import { fetchAs } from '../lib/fetch-as.ts';
 import type { Lang } from '../lib/lang.ts';
@@ -51,6 +53,7 @@ export function CotoRealModal({
     setBusy(false);
   };
   const [note, setNote] = useState<string | null>(null);
+  const [live, setLive] = useState<StatusView | null>(null);
   const [orderId, setOrderId] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<StatusView['prompt']>(null);
   const [promptAnswer, setPromptAnswer] = useState('');
@@ -101,6 +104,7 @@ export function CotoRealModal({
         );
         const body = (await res.json()) as StatusView;
         if (stop || !res.ok) return;
+        setLive(body);
         if (body.note) setNote(body.note);
         setPrompt(body.prompt ?? null);
         if (body.error) setError(body.error);
@@ -190,6 +194,7 @@ export function CotoRealModal({
         return;
       }
       setOrderId(quote.orderId);
+      setLive(body as StatusView);
       setNote(body.note ?? copy.working);
     } catch (err) {
       setError(err instanceof OpenConfirmationPending ? copy.pending : err instanceof Error && err.message ? err.message : copy.failed);
@@ -197,6 +202,22 @@ export function CotoRealModal({
       setBusy(false);
     }
   }
+
+  const liveScreen = live
+    ? challengeScreen({
+      stage: live.stage,
+      phase: live.phase,
+      payment: live.payment,
+      fulfillmentMode: live.fulfillmentMode ?? 'operator',
+      queuePosition: live.queuePosition,
+      challenge: live.challenge,
+      chargedTotalCentavos: live.chargedTotalCentavos,
+      approvedCentavos: live.approvedCentavos,
+      code: live.code,
+      error: live.error,
+      storeOrderId: live.storeOrderId,
+    })
+    : null;
 
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
@@ -214,9 +235,12 @@ export function CotoRealModal({
             ×
           </button>
         </header>
+        {resume === 'fresh' && !orderId ? (
+          <CheckoutModeScreen screen={{ id: 'op_pay' }} lang={lang} />
+        ) : null}
         <p>{copy.disclosure}</p>
         <p>{copy.never}</p>
-        {resume === 'fresh' ? (
+        {resume === 'fresh' && !orderId ? (
           <>
         <fieldset data-testid="checkout-fulfillment">
           <legend>{copy.mode}</legend>
@@ -341,7 +365,25 @@ export function CotoRealModal({
             {error}
           </p>
         ) : null}
+        {orderId && liveScreen && liveScreen.id !== 'op_pay' ? (
+          <CheckoutModeScreen
+            screen={liveScreen}
+            lang={lang}
+            prompt={liveScreen.id === 'question' ? prompt ?? undefined : undefined}
+            answer={promptAnswer}
+            onAnswer={setPromptAnswer}
+            onSubmit={() => {
+              if (!orderId || !promptAnswer.trim()) return;
+              void fetchAs({ address: wallet.address, sign: wallet.accessToken }, '/api/checkout/prompt', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ orderId, answer: promptAnswer.trim() }),
+              }).then(() => setPrompt(null));
+            }}
+          />
+        ) : null}
         {prompt ? (
+          liveScreen?.id === 'question' ? null : (
           prompt.fieldRef === 'pickup_branch' && !(prompt.options && prompt.options.length > 0) ? null : (
           <form
             data-testid="checkout-prompt"
@@ -383,6 +425,7 @@ export function CotoRealModal({
             </button>
           </form>
           )
+          )
         ) : null}
         {note ? (
           <p data-testid="coto-real-status">{note}</p>
@@ -407,9 +450,23 @@ interface QuoteView {
 
 interface StatusView {
   stage?: string;
+  phase?: string | null;
+  payment?: string | null;
   note?: string | null;
   error?: string | null;
   storeOrderId?: string | null;
+  fulfillmentMode?: 'operator';
+  queuePosition?: number;
+  chargedTotalCentavos?: number;
+  approvedCentavos?: number;
+  code?: string;
+  challenge?: {
+    kind?: string;
+    audience?: string;
+    label?: string;
+    storeCentavos?: number;
+    approvedCentavos?: number;
+  } | null;
   prompt?: {
     label: string;
     fieldRef?: string | null;

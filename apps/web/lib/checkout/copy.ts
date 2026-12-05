@@ -233,3 +233,83 @@ const EN: EscrowCopy = {
 export function escrowCopy(lang: Lang): EscrowCopy {
   return lang === 'en' ? EN : ES;
 }
+
+/** Artboard 5, when the store charged the total the shopper approved. */
+export const CHARGED_COINCIDE_ES = 'El total cobrado coincide con el aprobado.';
+
+export interface ScreenCopy {
+  opPayTitle: string;
+  opPayLead: string;
+  queueTitle: string;
+  queuePosition: (position: number) => string;
+  queueNote: string;
+  progressTitle: string;
+  progressSteps: [string, string, string];
+  approveTitle: string;
+  approveLead: string;
+  questionTitle: string;
+  storeLabel: string;
+  approvedLabel: string;
+  chargedLabel: string;
+  coincide: string;
+  doneTitle: string;
+  doneLead: (orderId: string | null | undefined) => string;
+  refundedTitle: string;
+  promptSubmit: string;
+}
+
+const SCREEN_ES: ScreenCopy = {
+  opPayTitle: 'Le pagás a Changuito',
+  opPayLead:
+    'No hace falta una cuenta en el súper. La factura queda a nombre de Changuito y el pedido se arma con una cuenta operada por nosotros.',
+  queueTitle: 'Estás en la fila',
+  queuePosition: (position) => `Tu lugar es el ${position}.`,
+  queueNote: 'Hay una compra por cuenta. Cuando se libera una, arranca la tuya.',
+  progressTitle: 'Changuito está comprando',
+  progressSteps: [
+    'Vos ya pagaste a Changuito',
+    'Changuito arma el pedido en la tienda',
+    'La tienda confirma el pedido',
+  ],
+  approveTitle: 'Aprobás el total',
+  approveLead: 'El total de abajo es el que se bloquea. Si la tienda cobra otra cosa, te lo preguntamos antes de pagar.',
+  questionTitle: 'El total cambió',
+  storeLabel: 'En la tienda',
+  approvedLabel: 'Aprobado',
+  chargedLabel: 'Cobrado',
+  coincide: CHARGED_COINCIDE_ES,
+  doneTitle: 'Pedido confirmado',
+  doneLead: (orderId) => (orderId ? `La tienda confirmó el pedido ${orderId}.` : 'La tienda confirmó el pedido.'),
+  refundedTitle: 'Te devolvimos el pago',
+  promptSubmit: 'Enviar',
+};
+
+const SCREEN_EN: ScreenCopy = {
+  opPayTitle: 'You pay Changuito',
+  opPayLead:
+    'You do not need a supermarket account. The invoice is in Changuito\'s name and the order is placed with an account we operate.',
+  queueTitle: 'You are in the queue',
+  queuePosition: (position) => `Your place is ${position}.`,
+  queueNote: 'One purchase per account. Yours starts when one frees up.',
+  progressTitle: 'Changuito is shopping',
+  progressSteps: [
+    'You already paid Changuito',
+    'Changuito builds the order at the store',
+    'The store confirms the order',
+  ],
+  approveTitle: 'You approve the total',
+  approveLead: 'The total below is what gets locked. If the store charges something else, we ask you before paying.',
+  questionTitle: 'The total changed',
+  storeLabel: 'At the store',
+  approvedLabel: 'Approved',
+  chargedLabel: 'Charged',
+  coincide: 'The charged total matches the approved one.',
+  doneTitle: 'Order confirmed',
+  doneLead: (orderId) => (orderId ? `The store confirmed order ${orderId}.` : 'The store confirmed the order.'),
+  refundedTitle: 'We returned the payment',
+  promptSubmit: 'Send',
+};
+
+export function screenCopy(lang: Lang): ScreenCopy {
+  return lang === 'en' ? SCREEN_EN : SCREEN_ES;
+}

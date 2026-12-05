@@ -6,6 +6,7 @@ import { ViewportLock } from '../components/ViewportLock';
 import { HTML_LANG, inLang } from '../lib/lang.ts';
 import { langFromCookie } from '../lib/lang-server.ts';
 import './globals.css';
+import './checkout-screen.css';
 
 const inter = Inter({
   subsets: ['latin'],

@@ -27,11 +27,12 @@ function goodsOf(rec: CheckoutRecord): number {
   return total > 0 ? total : rec.lockCentavos ?? 0;
 }
 
-function shopping(rec: CheckoutRecord, error: string | null = null): Response {
+function shopping(rec: CheckoutRecord, error: string | null = null, queuePosition?: number): Response {
+  const queued = typeof queuePosition === 'number';
   const res: StatusResponse = {
     orderId: rec.orderId,
     stage: rec.outcome === 'refunded' ? 'refunded' : 'shopping',
-    phase: rec.phase ?? null,
+    phase: queued ? 'queued' : (rec.phase ?? null),
     payment: rec.payment ?? null,
     storeOrderId: rec.storeOrderId ?? null,
     openSig: rec.openSig ?? null,
@@ -41,6 +42,11 @@ function shopping(rec: CheckoutRecord, error: string | null = null): Response {
     error: error ?? rec.error ?? null,
     mode: rec.mode ?? null,
     alert: null,
+    ...(rec.fulfillmentMode ? { fulfillmentMode: rec.fulfillmentMode.mode } : {}),
+    ...(queued ? { queuePosition } : {}),
+    ...(typeof rec.lockCentavos === 'number' ? { approvedCentavos: rec.lockCentavos } : {}),
+    ...(typeof rec.chargedTotalCentavos === 'number' ? { chargedTotalCentavos: rec.chargedTotalCentavos } : {}),
+    ...(rec.resultCode ? { code: rec.resultCode } : {}),
   };
   return Response.json(res, { headers: { 'cache-control': 'no-store' } });
 }
@@ -144,7 +150,7 @@ export async function startDiaOperatorCheckout(rec: CheckoutRecord, deps: DiaSta
     rec.operatorQueuedAt = rec.operatorQueuedAt ?? Date.now();
     delete rec.operatorAccountId;
     await checkoutStore().set(rec);
-    return shopping(rec);
+    return shopping(rec, null, held.position);
   }
   rec.operatorAccountId = held.accountId;
   rec.operatorCapRemaining = held.capRemainingCentavos;
