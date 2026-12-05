@@ -31,6 +31,11 @@ type JobStart = (
     delivery?: CotoRealDelivery;
     accountId?: string;
     capRemainingCentavos?: number;
+    approvedGoodsCentavos?: number;
+    shippingProvisionCentavos?: number;
+    lockedTotalCentavos?: number;
+    basketHash?: string;
+    escrowDeadline?: number;
   },
 ) => Promise<string>;
 type CatalogHit = { url?: string } | null;
@@ -158,6 +163,9 @@ async function applyHold(rec: CheckoutRecord, result: AcquireResult): Promise<Re
 async function launchCotoJob(rec: CheckoutRecord, city: string): Promise<Response> {
   const items = await sandboxItems(rec.lines);
   try {
+    const goods = ticketCentavos(rec);
+    const provision = rec.shippingProvisionCentavos ?? 0;
+    const deadlineMs = rec.operatorDeadlineMs ?? rec.createdAt + DEFAULT_TIMEOUT_SECS * 1000;
     rec.jobId = await startReal(rec.orderId, items, {
       fulfillment: rec.fulfillment ?? 'home',
       city,
@@ -165,6 +173,11 @@ async function launchCotoJob(rec: CheckoutRecord, city: string): Promise<Respons
       ...(rec.operatorAccountId
         ? { accountId: rec.operatorAccountId, capRemainingCentavos: rec.operatorCapRemaining ?? 0 }
         : {}),
+      approvedGoodsCentavos: goods,
+      shippingProvisionCentavos: provision,
+      lockedTotalCentavos: rec.lockCentavos ?? goods + provision,
+      basketHash: rec.basketHash,
+      escrowDeadline: Math.floor(deadlineMs / 1000),
     });
   } catch (err) {
     console.error('[checkout/start] coto', err instanceof Error ? err.message : 'start failed');

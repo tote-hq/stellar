@@ -44,7 +44,7 @@ export type SandboxPhase =
   | 'placed';
 
 /** What the store answered to the card. Only `placed` settles the escrow. */
-export type SandboxPayment = 'placed' | 'declined' | 'not_attempted' | 'error';
+export type SandboxPayment = 'placed' | 'declined' | 'not_attempted' | 'error' | 'unknown';
 
 /** Why a Coto operator job stopped for a person. `question` is the shopper's. */
 export type ChallengeKind = 'otp' | 'bank_push' | 'captcha' | 'card' | 'question' | 'unknown';
@@ -206,6 +206,11 @@ export function cotoRealJobBody(
     delivery?: CotoRealDelivery;
     accountId?: string;
     capRemainingCentavos?: number;
+    approvedGoodsCentavos?: number;
+    shippingProvisionCentavos?: number;
+    lockedTotalCentavos?: number;
+    basketHash?: string;
+    escrowDeadline?: number;
   },
 ): {
   mode: 'coto_real';
@@ -216,6 +221,11 @@ export function cotoRealJobBody(
   delivery?: CotoRealDelivery;
   account_id?: string;
   cap_remaining_centavos?: number;
+  approved_goods_centavos?: number;
+  shipping_provision_centavos?: number;
+  locked_total_centavos?: number;
+  basket_hash?: string;
+  escrow_deadline?: number;
 } {
   return {
     mode: 'coto_real',
@@ -234,6 +244,11 @@ export function cotoRealJobBody(
     ...(input.delivery ? { delivery: input.delivery } : {}),
     ...(input.accountId ? { account_id: input.accountId } : {}),
     ...(input.capRemainingCentavos != null ? { cap_remaining_centavos: input.capRemainingCentavos } : {}),
+    ...(input.approvedGoodsCentavos != null ? { approved_goods_centavos: input.approvedGoodsCentavos } : {}),
+    ...(input.shippingProvisionCentavos != null ? { shipping_provision_centavos: input.shippingProvisionCentavos } : {}),
+    ...(input.lockedTotalCentavos != null ? { locked_total_centavos: input.lockedTotalCentavos } : {}),
+    ...(input.basketHash ? { basket_hash: input.basketHash } : {}),
+    ...(input.escrowDeadline != null ? { escrow_deadline: input.escrowDeadline } : {}),
   };
 }
 
@@ -257,6 +272,11 @@ export async function startCotoRealJob(
     delivery?: CotoRealDelivery;
     accountId?: string;
     capRemainingCentavos?: number;
+    approvedGoodsCentavos?: number;
+    shippingProvisionCentavos?: number;
+    lockedTotalCentavos?: number;
+    basketHash?: string;
+    escrowDeadline?: number;
   },
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string> {
@@ -332,8 +352,9 @@ export async function readJob(jobId: string, env: NodeJS.ProcessEnv = process.en
   if (jobId.startsWith('mock-')) return mockJob(jobId);
   const { base, headers } = remote(env);
   const res = await fetch(`${base}/jobs/${encodeURIComponent(jobId)}`, { headers, cache: 'no-store' });
-  // The worker keeps jobs in memory. A 404 means it restarted and the job is
-  // gone: that is a failure, and the escrow refunds.
+  // The worker keeps jobs in memory. A 404 means it restarted and this job
+  // never pressed Pay: that is a failure, and the escrow refunds. A job that
+  // already pressed Pay is not a 404; the worker answers payment unknown.
   if (res.status === 404) return { job_id: jobId, status: 'failed', phase: 'queued', error: 'job lost (sandbox restarted)' };
   if (!res.ok) throw new Error(`sandbox answered ${res.status}`);
   return (await res.json()) as SandboxJob;

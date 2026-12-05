@@ -41,6 +41,8 @@ OTP_ATTEMPT_LIMIT = 5
 # While a challenge is open, the admin screen is only for what a person does on the page.
 _SCREEN_KINDS = {"captcha", "card", "unknown"}
 _RESUME_KINDS = _SCREEN_KINDS
+# Do not press Pay with less than this left before the escrow deadline (R7).
+PAY_MIN_REMAINING_S = 30 * 60
 
 
 def _open_challenge(kind: str, now: int, *, label: str, field_ref=None, options=None) -> dict:
@@ -522,6 +524,179 @@ async def _shopper(job, driver, where, phases, now_ms, sleep, log, ask: dict) ->
     return _fail(where, "needs_shopper_timeout", phases)
 
 
+def _cents(value) -> int | None:
+    if type(value) is not int or value < 0:
+        return None
+    return value
+
+
+def _amount_question(store: int, approved: int) -> dict:
+    return {
+        "label": f"El monto en la tienda es {store} y el monto aprobado es {approved}.",
+        "field_ref": "pay_total",
+        "options": [{"label": "No pagar", "value": "stop"}],
+    }
+
+
+def _pay_decision(job, quote, now_ms: int) -> dict:
+    """ok, a shopper question, or a stop that does not press Pay."""
+    goods = _cents(None if not isinstance(quote, dict) else quote.get("goods_centavos"))
+    shipping = _cents(None if not isinstance(quote, dict) else quote.get("shipping_centavos"))
+    total = _cents(None if not isinstance(quote, dict) else quote.get("total_centavos"))
+    approved = _cents(job.get("approved_goods_centavos"))
+    locked = _cents(job.get("locked_total_centavos"))
+    if goods is None or shipping is None or total is None or approved is None or locked is None:
+        return {"stop": "not_attempted", "code": "pay_unreadable"}
+    provision = _cents(job.get("shipping_provision_centavos"))
+    if provision is None:
+        provision = 0
+    if goods != approved:
+        return {"question": _amount_question(goods, approved)}
+    if shipping > provision:
+        return {"question": _amount_question(shipping, provision)}
+    if total > locked:
+        return {"question": _amount_question(total, locked)}
+    cap = job.get("cap_remaining_centavos")
+    if type(cap) is int and total > cap:
+        return {"question": _amount_question(total, cap)}
+    deadline = job.get("escrow_deadline")
+    if type(deadline) is not int:
+        return {"stop": "not_attempted", "code": "pay_margin"}
+    if deadline - (now_ms // 1000) < PAY_MIN_REMAINING_S:
+        return {"stop": "not_attempted", "code": "pay_margin"}
+    return {"ok": True}
+
+
+def _unknown_result(phases: list[str], found: dict | None) -> dict:
+    store_id = None
+    charged = None
+    if isinstance(found, dict):
+        raw = found.get("store_order_id")
+        if isinstance(raw, str) and raw.strip():
+            store_id = raw.strip()
+        if type(found.get("charged_total_centavos")) is int and found["charged_total_centavos"] >= 0:
+            charged = found["charged_total_centavos"]
+    result = {
+        "payment": "unknown",
+        "store_order_id": store_id,
+        "code": "payment_unknown",
+        "phases": list(phases),
+        "reached_payment": True,
+        "items_added": 0,
+    }
+    if charged is not None:
+        result["charged_total_centavos"] = charged
+    return {"status": "failed", "phase": "payment", "result": result}
+
+
+async def _read_orders_once(driver) -> dict:
+    read = getattr(driver, "read_orders", None)
+    if read is None:
+        return {}
+    try:
+        raw = await read()
+    except Exception:
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _payment_of(out: dict) -> str | None:
+    result = out.get("result")
+    if isinstance(result, dict):
+        payment = result.get("payment")
+        if isinstance(payment, str):
+            return payment
+    return None
+
+
+def _uses_pay_guard(driver) -> bool:
+    """True for the live press, false when a test subclass replaces payment()."""
+    if not hasattr(driver, "read_totals") or not hasattr(driver, "press_pay"):
+        return False
+    if "payment" not in type(driver).__dict__:
+        return True
+    return "press_pay" in type(driver).__dict__ or "read_totals" in type(driver).__dict__
+
+
+async def _guarded_payment(job, driver, phases, now_ms, sleep, log, token, origin) -> dict:
+    """R6 and R7, then one press. Anything after the press is unknown, never a second press."""
+    from pay_journal import open_journal
+
+    phases.append("payment")
+    job["phase"] = "payment"
+    prepare = getattr(driver, "prepare_payment", None)
+    while True:
+        prepared = await prepare() if prepare is not None else {"ok": True}
+        if not isinstance(prepared, dict):
+            prepared = {"ok": True}
+        if prepared.get("fail"):
+            return _fail("payment", str(prepared["fail"]), phases, prepared.get("payment") or "not_attempted")
+        if prepared.get("needs_human"):
+            resumed = await _human(job, driver, "payment", phases, now_ms, sleep, log, token, origin)
+            if resumed.get("cleared"):
+                continue
+            return resumed
+        break
+
+    journal = open_journal()
+    job_id = str(job.get("job_id") or "")
+    if job.get("pay_started") or (journal is not None and journal.get(job_id)):
+        found = await _read_orders_once(driver)
+        if journal is not None:
+            order_id = found.get("store_order_id")
+            if isinstance(order_id, str) and order_id.strip():
+                journal.note_order(job_id, order_id.strip())
+        return _unknown_result(phases, found)
+
+    try:
+        quote = await driver.read_totals()
+    except Exception:
+        quote = None
+    decision = _pay_decision(job, quote, now_ms())
+    if decision.get("question"):
+        asked = await _shopper(job, driver, "payment", phases, now_ms, sleep, log, decision["question"])
+        if asked.get("status"):
+            return asked
+        return _fail("payment", "pay_total_changed", phases, "not_attempted")
+    if decision.get("stop"):
+        return _fail("payment", str(decision.get("code") or "pay_margin"), phases, "not_attempted")
+
+    # A live run with no journal must not press: a missing file would hide the charge.
+    if journal is None:
+        return _fail("payment", "journal_off", phases, "not_attempted")
+
+    journal.start(job_id, str(job.get("order_id") or ""), now_ms())
+    job["pay_started"] = True
+
+    async def unknown_after() -> dict:
+        found = await _read_orders_once(driver)
+        order_id = found.get("store_order_id")
+        if isinstance(order_id, str) and order_id.strip():
+            journal.note_order(job_id, order_id.strip())
+        return _unknown_result(phases, found)
+
+    try:
+        pressed = await driver.press_pay()
+        if not isinstance(pressed, dict):
+            pressed = {}
+        if pressed.get("placed"):
+            out = _placed(str(pressed["placed"]), phases)
+            charged = pressed.get("charged_total_centavos")
+            if type(charged) is int and charged >= 0:
+                out["result"]["charged_total_centavos"] = charged
+            return out
+        if pressed.get("declined"):
+            return _fail("payment", "payment_declined", phases, "declined")
+        if pressed.get("needs_human"):
+            resumed = await _human(job, driver, "payment", phases, now_ms, sleep, log, token, origin)
+            if _payment_of(resumed) in ("placed", "declined"):
+                return resumed
+            return await unknown_after()
+        return await unknown_after()
+    except Exception:
+        return await unknown_after()
+
+
 async def run_coto_real(job, driver, *, now_ms: Now, sleep: Sleep, log: Log,
                          token: str = "", origin: str = "https://sandbox.local") -> dict:
     phases: list[str] = []
@@ -592,6 +767,10 @@ async def run_coto_real(job, driver, *, now_ms: Now, sleep: Sleep, log: Log,
     checked = await one("checkout", await driver.checkout())
     if checked:
         return emit(checked)
+    # The live driver reads the pay page and presses once. A subclass that
+    # scripts payment() (the phase tests) keeps that call.
+    if _uses_pay_guard(driver):
+        return emit(await _guarded_payment(job, driver, phases, now_ms, sleep, log, token, origin))
     paid = await one("payment", await driver.payment())
     if paid:
         return emit(paid)

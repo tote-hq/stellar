@@ -26,8 +26,10 @@ into the merchant form and then discarded. An operator one-time code posted to
 on the job, not logged, and not returned.
 
 One job at a time, on purpose: one browser, one card, and a cart tied to a
-session. Jobs live in memory. A restart loses them, and the app reads a 404
-for a job it started as a failure and refunds — the safe direction.
+session. Jobs live in memory. A restart loses a job that never pressed Pay, and the app reads a 404
+as a failure and refunds. A press writes pay_started to the pay journal
+first; after a restart that job answers payment unknown instead of 404,
+so the app does not refund a charge it can no longer see.
 """
 
 from __future__ import annotations
@@ -144,6 +146,10 @@ class JobIn(BaseModel):
     flow: Literal['viewer', 'guided', 'headless'] = 'viewer'
     account_id: str | None = Field(default=None, max_length=40)
     cap_remaining_centavos: int | None = Field(default=None, ge=0)
+    approved_goods_centavos: int | None = Field(default=None, ge=0)
+    shipping_provision_centavos: int | None = Field(default=None, ge=0)
+    locked_total_centavos: int | None = Field(default=None, ge=0)
+    basket_hash: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
 
 
 _FIELD_CODE = {
@@ -279,6 +285,16 @@ async def create(body: JobIn) -> dict:
             jobs[job_id]["account_id"] = account_id
         if body.cap_remaining_centavos is not None:
             jobs[job_id]["cap_remaining_centavos"] = body.cap_remaining_centavos
+        if body.approved_goods_centavos is not None:
+            jobs[job_id]["approved_goods_centavos"] = body.approved_goods_centavos
+        if body.shipping_provision_centavos is not None:
+            jobs[job_id]["shipping_provision_centavos"] = body.shipping_provision_centavos
+        if body.locked_total_centavos is not None:
+            jobs[job_id]["locked_total_centavos"] = body.locked_total_centavos
+        if body.basket_hash:
+            jobs[job_id]["basket_hash"] = body.basket_hash
+        if body.escrow_deadline is not None:
+            jobs[job_id]["escrow_deadline"] = body.escrow_deadline
         await queue.put(job_id)
         return {"job_id": job_id}
     if body.shopper is None:
@@ -392,6 +408,11 @@ async def read(job_id: str) -> dict:
         return sessions.store.event(record) | {'status': record['status']}
     job = jobs.get(job_id)
     if not job:
+        from pay_journal import unknown_job
+
+        remembered = unknown_job(job_id)
+        if remembered:
+            return remembered
         raise HTTPException(404, "unknown job")
     return view(job)
 

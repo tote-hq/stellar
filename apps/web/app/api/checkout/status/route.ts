@@ -29,9 +29,9 @@ import { adminStore } from '../../../../lib/admin/store.ts';
 import { COTO_REAL_WAIT, cotoRealOutcome, cotoShopperBody, shopperCopy, shopperPrompt, shopperStatus, statusLeak, type ShopperPrompt } from '../../../../lib/checkout/coto-real.ts';
 import { readOrder, refundOrder, settleOrder } from '../../../../lib/checkout/escrow-server.ts';
 import { refundReason } from '../../../../lib/checkout/failure.ts';
-import { checkoutAlert, resolverFailureCode, resolverLogLine } from '../../../../lib/checkout/resolver-alert.ts';
+import { checkoutAlert, operatorUnknownAlert, resolverFailureCode, resolverLogLine } from '../../../../lib/checkout/resolver-alert.ts';
 import { advanceQueuedOperator, applyOperatorRelease } from '../../../../lib/checkout/coto-real-start.ts';
-import { releaseAllowed } from '../../../../lib/checkout/operator-pool.ts';
+import { pause, releaseAllowed } from '../../../../lib/checkout/operator-pool.ts';
 import { readJob } from '../../../../lib/checkout/sandbox.ts';
 import { checkoutStore, type CheckoutRecord } from '../../../../lib/checkout/store.ts';
 import type { StatusResponse } from '../../../../lib/checkout/types.ts';
@@ -57,6 +57,7 @@ function reply(
 ): Response {
   if (cotoRealRecord(rec)) {
     const body = cotoShopperBody(rec, stage, note ?? null, prompt);
+    if (typeof rec.chargedTotalCentavos === 'number') body.chargedTotalCentavos = rec.chargedTotalCentavos;
     const shown = leak ? shopperStatus({ ...body, ...leak }) : body;
     return Response.json(shown, { headers: { 'cache-control': 'no-store' } });
   }
@@ -136,6 +137,10 @@ export async function GET(req: Request): Promise<Response> {
       rec.phase = job.phase;
       if (cotoRealRecord(rec)) {
         leak = statusLeak(job);
+        const charged = job.result?.charged_total_centavos;
+        if (typeof charged === 'number' && Number.isSafeInteger(charged) && charged >= 0) {
+          rec.chargedTotalCentavos = charged;
+        }
         const decision = cotoRealOutcome({
           status: job.status,
           payment: job.result?.payment ?? null,
@@ -173,7 +178,21 @@ export async function GET(req: Request): Promise<Response> {
         }
         const lost = job.error === 'job lost (sandbox restarted)';
         const terminal = job.status === 'done' || job.status === 'failed';
-        if (rec.operatorAccountId && releaseAllowed({ jobTerminal: terminal, jobKnown: !lost }) && decision !== 'wait') {
+        if (decision === 'hold') {
+          rec.payment = 'unknown';
+          if (rec.operatorAccountId) {
+            try {
+              await pause(rec.operatorAccountId, 'unknown_outcome');
+            } catch (err) {
+              console.error('[checkout/status] pause', err instanceof Error ? err.name : 'pause');
+            }
+          }
+          const unknown = operatorUnknownAlert(rec);
+          if (unknown) {
+            rec.unknownAlerted = true;
+            console.error('[checkout/status]', JSON.stringify(resolverLogLine('checkout_alert', rec.orderId, unknown)));
+          }
+        } else if (rec.operatorAccountId && releaseAllowed({ jobTerminal: terminal, jobKnown: !lost }) && decision !== 'wait') {
           const payment = job.result?.payment;
           const paymentText = String(payment ?? '');
           operatorFinish = {
@@ -194,7 +213,7 @@ export async function GET(req: Request): Promise<Response> {
             job.result?.payment,
             typeof failedLine === 'string' ? failedLine : undefined,
           );
-        } else {
+        } else if (decision !== 'hold') {
           // The pending row is the question this shopper answers, including one an operator asked in another phase.
           try {
             const pending = await adminStore().pendingPrompt(rec.orderId);
@@ -218,7 +237,13 @@ export async function GET(req: Request): Promise<Response> {
         // treasury takes the (testnet) USDC as it would for a placed one, so
         // the demo ends the way a purchase does. Its receipt says what it was.
         const demoComplete = rec.mode === 'demo' && job.status === 'done' && job.result?.reached_payment === true;
-        if ((job.status === 'done' && rec.payment === 'placed') || demoComplete) {
+        if (rec.payment === 'unknown') {
+          const unknown = operatorUnknownAlert(rec);
+          if (unknown) {
+            rec.unknownAlerted = true;
+            console.error('[checkout/status]', JSON.stringify(resolverLogLine('checkout_alert', rec.orderId, unknown)));
+          }
+        } else if ((job.status === 'done' && rec.payment === 'placed') || demoComplete) {
           finished = 'settle';
           rec.storeOrderId = job.result?.store_order_id ?? undefined;
         } else {
@@ -242,7 +267,9 @@ export async function GET(req: Request): Promise<Response> {
   // Read the chain before deciding to wait: an open order past its deadline
   // refunds even while the sandbox is still running or unreachable.
   let order = await readOrder(orderId);
-  if (!finished && order?.status === 'open' && order.deadline <= Math.floor(Date.now() / 1000)) {
+  // An unknown press is not refunded when the escrow deadline passes. The buyer
+  // can still refund on chain after that deadline; this route does not.
+  if (!finished && rec.payment !== 'unknown' && order?.status === 'open' && order.deadline <= Math.floor(Date.now() / 1000)) {
     finished = 'refund';
     rec.error = rec.error ?? 'El pedido venció; el USDC vuelve a tu billetera.';
   }

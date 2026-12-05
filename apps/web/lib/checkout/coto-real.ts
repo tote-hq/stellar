@@ -301,12 +301,17 @@ export function refundAmount(lockCentavos: number, reason: string): number | und
   return lockCentavos;
 }
 
-/** Settle only a placed Coto order that has an id. Anything else still running waits; a finished job refunds. */
+/**
+ * Settle only a placed Coto order that has an id.
+ * `unknown` is a charge the worker can no longer classify: hold, no settle and no refund.
+ * Anything else still running waits; a finished job refunds.
+ */
 export function cotoRealOutcome(job: {
   status: string;
   payment?: string | null;
   storeOrderId?: string | null;
-}): 'wait' | 'settle' | 'refund' {
+}): 'wait' | 'settle' | 'refund' | 'hold' {
+  if (job.payment === 'unknown') return 'hold';
   if (job.status !== 'done' && job.status !== 'failed') return 'wait';
   const id = job.storeOrderId?.trim();
   if (job.status === 'done' && job.payment === 'placed' && id) return 'settle';
