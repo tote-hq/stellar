@@ -1,6 +1,5 @@
 {
   "mcpServers": {
-    "engram": { "command": "engram", "args": ["mcp", "--tools=agent"] },
     "stellar-docs": { "url": "https://developers.stellar.org/mcp" },
     "cloudflare": { "url": "https://mcp.cloudflare.com/mcp" }
   }
