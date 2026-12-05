@@ -128,7 +128,8 @@ describe('home delivery minimum HM-01…HM-06 and HM-12', () => {
       assert.match(ran.stderr, /home_minimum_centavos must be a non-negative integer/);
     }
     const ts = readFileSync(fileURLToPath(new URL('../config.ts', import.meta.url)), 'utf8');
-    const mjs = readFileSync(script, 'utf8');
+    // The floor rule moved to checkout-row.mjs; config.mjs imports it.
+    const mjs = readFileSync(fileURLToPath(new URL('../../../../scripts/checkout-row.mjs', import.meta.url)), 'utf8');
     for (const source of [ts, mjs]) {
       const floor = between(source, 'function isHomeFloor', 'function ');
       assert.match(floor, /Number\.isSafeInteger/);
@@ -189,7 +190,7 @@ describe('home delivery minimum HM-01…HM-06 and HM-12', () => {
     assert.equal(read.dia.mode, 'self');
 
     const ts = readFileSync(fileURLToPath(new URL('../config.ts', import.meta.url)), 'utf8');
-    const mjs = readFileSync(script, 'utf8');
+    const mjs = readFileSync(fileURLToPath(new URL('../../../../scripts/checkout-row.mjs', import.meta.url)), 'utf8');
     assert.equal(between(ts, 'function derivedCheckoutValue', 'function validateCheckout').includes('home_minimum'), false);
     assert.equal(between(mjs, 'function derivedCheckout', 'function applyPath').includes('home_minimum'), false);
     assert.equal(validateCheckout(derivedCheckoutValue({})).ok, true);
