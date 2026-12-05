@@ -293,6 +293,62 @@ export async function startCotoRealJob(
   return body.job_id;
 }
 
+/**
+ * A Día operator job. No shopper login and no card: the worker signs in with
+ * OPERATOR_DIA_<N>_* and pays with the card saved on that Día account.
+ */
+export async function startDiaOperatorJob(
+  orderId: string,
+  items: SandboxItem[],
+  input: {
+    fulfillment: 'home' | 'pickup';
+    city?: string;
+    delivery?: CotoRealDelivery;
+    accountId: string;
+    capRemainingCentavos?: number;
+    approvedGoodsCentavos?: number;
+    shippingProvisionCentavos?: number;
+    lockedTotalCentavos?: number;
+    basketHash?: string;
+    escrowDeadline?: number;
+  },
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string> {
+  if (!env.SANDBOX_URL) throw new Error('checkout is off: no SANDBOX_URL');
+  const { base, headers } = remote(env);
+  const res = await fetch(`${base}/jobs`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      mode: 'dia_operator',
+      order_id: orderId,
+      fulfillment: input.fulfillment,
+      items: items.map((item) => {
+        const row: { name: string; quantity: number; sku: string; url?: string } = {
+          name: item.name,
+          quantity: item.quantity,
+          sku: item.sku,
+        };
+        if (item.url) row.url = item.url;
+        return row;
+      }),
+      account_id: input.accountId,
+      ...(input.city ? { city: input.city } : {}),
+      ...(input.delivery ? { delivery: input.delivery } : {}),
+      ...(input.capRemainingCentavos != null ? { cap_remaining_centavos: input.capRemainingCentavos } : {}),
+      ...(input.approvedGoodsCentavos != null ? { approved_goods_centavos: input.approvedGoodsCentavos } : {}),
+      ...(input.shippingProvisionCentavos != null ? { shipping_provision_centavos: input.shippingProvisionCentavos } : {}),
+      ...(input.lockedTotalCentavos != null ? { locked_total_centavos: input.lockedTotalCentavos } : {}),
+      ...(input.basketHash ? { basket_hash: input.basketHash } : {}),
+      ...(input.escrowDeadline != null ? { escrow_deadline: input.escrowDeadline } : {}),
+    }),
+  });
+  if (!res.ok) throw new Error(`sandbox answered ${res.status}`);
+  const body = (await res.json()) as { job_id?: string };
+  if (!body.job_id) throw new Error('sandbox returned no job_id');
+  return body.job_id;
+}
+
 /** Seconds into a mock job at which each phase begins. */
 const MOCK_PLAN: [number, SandboxPhase][] = [
   [0, 'login'],

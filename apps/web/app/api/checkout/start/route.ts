@@ -24,6 +24,7 @@
 import { readOrder as readChainOrder, refundOrder } from '../../../../lib/checkout/escrow-server.ts';
 import { admitCotoRequest } from '../../../../lib/checkout/coto-admit.ts';
 import { startCotoRealCheckout } from '../../../../lib/checkout/coto-real-start.ts';
+import { startDiaOperatorCheckout } from '../../../../lib/checkout/dia-operator-start.ts';
 import { cotoCheckoutBlocked, cotoDemoPayRecord, cotoRealRecord } from '../../../../lib/checkout/coto-guard.ts';
 import { startJob as launchSandbox } from '../../../../lib/checkout/sandbox.ts';
 import { readShopper } from '../../../../lib/checkout/shopper.ts';
@@ -87,6 +88,9 @@ export async function POST(req: Request): Promise<Response> {
       return Response.json({ error: 'Ese súper no se puede pagar desde acá.' }, { status: 400 });
     }
     return startCotoRealCheckout(rec, openSig);
+  }
+  if (rec.retailer === 'dia' && rec.fulfillmentMode?.mode === 'operator') {
+    return startDiaOperatorCheckout(rec, { readOrder, giveBack: refundEscrow });
   }
   if (cotoCheckoutBlocked(rec.retailer) && !cotoDemoPayRecord(rec)) {
     return Response.json({ error: 'Ese súper no se puede pagar desde acá.' }, { status: 400 });

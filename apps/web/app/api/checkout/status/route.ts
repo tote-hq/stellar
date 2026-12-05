@@ -32,6 +32,7 @@ import { refundReason } from '../../../../lib/checkout/failure.ts';
 import { checkoutAlert, operatorUnknownAlert, resolverFailureCode, resolverLogLine } from '../../../../lib/checkout/resolver-alert.ts';
 import { advanceQueuedOperator, applyOperatorRelease } from '../../../../lib/checkout/coto-real-start.ts';
 import { pause, releaseAllowed } from '../../../../lib/checkout/operator-pool.ts';
+import { checkoutConfig, getConfig } from '../../../../lib/config.ts';
 import { readJob } from '../../../../lib/checkout/sandbox.ts';
 import { checkoutStore, type CheckoutRecord } from '../../../../lib/checkout/store.ts';
 import type { StatusResponse } from '../../../../lib/checkout/types.ts';
@@ -238,6 +239,13 @@ export async function GET(req: Request): Promise<Response> {
         // the demo ends the way a purchase does. Its receipt says what it was.
         const demoComplete = rec.mode === 'demo' && job.status === 'done' && job.result?.reached_payment === true;
         if (rec.payment === 'unknown') {
+          if (rec.operatorAccountId) {
+            try {
+              await pause(rec.operatorAccountId, 'unknown_outcome');
+            } catch (err) {
+              console.error('[checkout/status] pause', err instanceof Error ? err.name : 'pause');
+            }
+          }
           const unknown = operatorUnknownAlert(rec);
           if (unknown) {
             rec.unknownAlerted = true;
@@ -255,6 +263,19 @@ export async function GET(req: Request): Promise<Response> {
             detail: job.result?.payment_detail,
             phase: job.phase,
           });
+        }
+        if (
+          rec.operatorAccountId
+          && rec.fulfillmentMode?.mode === 'operator'
+          && rec.retailer === 'dia'
+          && rec.payment !== 'unknown'
+          && finished
+        ) {
+          const charged = job.result?.charged_total_centavos;
+          operatorFinish = {
+            outcome: finished === 'settle' ? 'placed' : (rec.payment ?? 'not_attempted'),
+            charged: typeof charged === 'number' ? charged : 0,
+          };
         }
       }
     } catch (err) {
@@ -318,7 +339,11 @@ export async function GET(req: Request): Promise<Response> {
     }
     await store.set(rec);
     if (operatorFinish && rec.operatorAccountId) {
-      await applyOperatorRelease(rec.operatorAccountId, rec.orderId, operatorFinish.outcome, operatorFinish.charged);
+      const caps = checkoutConfig(await getConfig(), process.env);
+      const daily = rec.retailer === 'dia' ? caps.caps.dia.daily_centavos : caps.caps.coto.daily_centavos;
+      await applyOperatorRelease(rec.operatorAccountId, rec.orderId, operatorFinish.outcome, operatorFinish.charged, {
+        dailyCentavos: daily,
+      });
     }
     return reply(rec, rec.outcome === 'settled' ? 'done' : 'refunded');
   } catch (err) {

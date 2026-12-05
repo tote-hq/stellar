@@ -12,15 +12,13 @@ import {
   type FeeBasis,
 } from './compare-fee.ts';
 
+import { HOME_MINIMUM_CENTAVOS, HOME_MINIMUM_COPY } from './minimums.ts';
+
 export const COTO_REAL_KIND = 'coto_real_v1';
 
-/** Goods ticket, in centavos. Home delivery is refused below this. */
-export const HOME_MINIMUM_CENTAVOS = 3_000_000;
+export { HOME_MINIMUM_CENTAVOS, HOME_MINIMUM_COPY };
 /** Average shipping reserved on home delivery only. Not part of the fee gap. */
 export const HOME_PROVISION_CENTAVOS = 400_000;
-
-export const HOME_MINIMUM_COPY =
-  'El envío a domicilio arranca en $ 30.000. Podés sumar productos o retirar en una sucursal.';
 export const MISSING_CARD_COPY = 'Falta una tarjeta en la cuenta. Avisamos a quien opera el súper.';
 export const MISSING_CITY_COPY = 'Falta la ciudad. Contale al chat en qué localidad está el código postal.';
 

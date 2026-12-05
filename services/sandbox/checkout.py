@@ -14,6 +14,7 @@ aborted at the network layer (sandbox.ORDER_ENDPOINTS).
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 
 from urllib.parse import urlsplit
@@ -742,6 +743,191 @@ async def prepare_manual(sb: Sandbox, lines: list[dict]) -> None:
     loaded = await sb.main.evaluate("() => typeof window.grecaptcha?.render === 'function' || typeof window.grecaptcha?.enterprise?.execute === 'function'")
     if not loaded:
         raise RuntimeError('native verification unavailable')
+
+
+def dia_credentials(account_id, env=None) -> tuple[str, str, str]:
+    """OPERATOR_DIA_<N>_* for account dia-<N>. Never a shopper login."""
+    env = os.environ if env is None else env
+    aid = str(account_id or "").strip().lower()
+    if not re.fullmatch(r"dia-[0-9]+", aid):
+        return "", "", ""
+    token = aid.upper().replace("-", "_")
+    return aid, env.get(f"OPERATOR_{token}_USER") or "", env.get(f"OPERATOR_{token}_PASSWORD") or ""
+
+
+def _scrub_address(job) -> None:
+    """The shopper's street and number do not stay on the worker after the job."""
+    def walk(node) -> None:
+        if isinstance(node, dict):
+            node.pop("street", None)
+            node.pop("number", None)
+            for value in list(node.values()):
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(job)
+
+
+def _is_chk0082(pressed) -> bool:
+    if not isinstance(pressed, dict):
+        return False
+    if pressed.get("chk0082") is True:
+        return True
+    body = f"{pressed.get('body') or ''} {pressed.get('detail') or ''}"
+    return pressed.get("status") == 403 and "CHK0082" in body
+
+
+def _drop_pay_started(journal, job_id: str) -> None:
+    if journal is None:
+        return
+    with journal.db:
+        journal.db.execute("delete from pay_started where job_id=?", (job_id,))
+
+
+async def _dia_pay(job, driver, phases, now: int) -> dict:
+    """R6 and R7, then one transaction. CHK0082 is a captcha, not a started payment."""
+    from coto_real import _CHALLENGE_LABELS, _fail, _open_challenge, _pay_decision, _placed
+    from pay_journal import open_journal
+
+    phases.append("payment")
+    job["phase"] = "payment"
+    if job.get("pay_started"):
+        return _fail("payment", "payment_unknown", phases, "unknown")
+    try:
+        quote = await driver.read_totals()
+    except Exception:
+        quote = None
+    decision = _pay_decision(job, quote, now)
+    if decision.get("question"):
+        return _fail("payment", "pay_total_changed", phases, "not_attempted")
+    if decision.get("stop"):
+        return _fail("payment", str(decision.get("code") or "pay_margin"), phases, "not_attempted")
+    journal = open_journal()
+    if journal is None:
+        return _fail("payment", "journal_off", phases, "not_attempted")
+    job_id = str(job.get("job_id") or "")
+    journal.start(job_id, str(job.get("order_id") or ""), now)
+    job["pay_started"] = True
+    pressed = await driver.press_pay()
+    if not isinstance(pressed, dict):
+        pressed = {}
+    if _is_chk0082(pressed):
+        job.pop("pay_started", None)
+        _drop_pay_started(journal, job_id)
+        job["status"] = "running"
+        job["phase"] = "needs_human"
+        job["challenge"] = _open_challenge(
+            "captcha",
+            now,
+            label=_CHALLENGE_LABELS["captcha"],
+        )
+        return {
+            "status": "running",
+            "phase": "needs_human",
+            "result": {
+                "payment": "not_attempted",
+                "store_order_id": None,
+                "code": "captcha",
+                "phases": list(phases),
+                "reached_payment": True,
+                "items_added": 0,
+            },
+        }
+    if pressed.get("placed"):
+        out = _placed(str(pressed["placed"]), phases)
+        charged = pressed.get("charged_total_centavos")
+        if type(charged) is int and charged >= 0:
+            out["result"]["charged_total_centavos"] = charged
+        return out
+    return _fail("payment", "payment_failed", phases, "not_attempted")
+
+
+async def run_dia_operator(job, driver, *, now_ms, sleep, log, env=None) -> dict:
+    """Día operator steps on a fake or live page. The shopper's login is dropped."""
+    from coto_real import _fail
+
+    job.pop("shopper", None)
+    job.pop("card", None)
+    job["mode"] = "dia_operator"
+    phases: list[str] = []
+
+    def emit(out: dict) -> dict:
+        code = (out.get("result") or {}).get("code")
+        if code:
+            log(f"phase={out.get('phase')} code={code}")
+        job.update(status=out.get("status"), phase=out.get("phase"), result=out.get("result"))
+        if out.get("phase") == "needs_human" and isinstance(job.get("challenge"), dict):
+            pass
+        _scrub_address(job)
+        job.pop("delivery", None)
+        job.pop("shopper", None)
+        job.pop("card", None)
+        return out
+
+    challenge = job.get("challenge")
+    waiting = job.get("phase") == "needs_human" and isinstance(challenge, dict) and challenge.get("kind") == "captcha"
+    if waiting and not job.get("resume_requested"):
+        return emit({
+            "status": "running",
+            "phase": "needs_human",
+            "result": job.get("result") or {"payment": "not_attempted", "code": "captcha"},
+        })
+    if waiting and job.get("resume_requested"):
+        job.pop("resume_requested", None)
+        job.pop("challenge", None)
+        paid = await _dia_pay(job, driver, phases, now_ms())
+        if paid.get("phase") == "needs_human":
+            return emit(paid)
+        return emit(paid)
+
+    account_id, user, password = dia_credentials(job.get("account_id"), env)
+    if account_id:
+        job["account_id"] = account_id
+    phases.append("login")
+    job["phase"] = "login"
+    if not user or not password:
+        return emit(_fail("login", "ops_unavailable", phases))
+    logged = await driver.login(user, password)
+    if isinstance(logged, dict) and logged.get("fail"):
+        return emit(_fail("login", str(logged["fail"]), phases))
+
+    phases.append("delivery")
+    job["phase"] = "delivery"
+    delivery = dict(job.get("delivery") or {})
+    fulfillment = job.get("fulfillment") or delivery.get("fulfillment") or "home"
+    if fulfillment == "pickup":
+        await driver.set_pickup()
+    else:
+        await driver.set_address(dict(delivery))
+    _scrub_address(job)
+    job.pop("delivery", None)
+
+    phases.append("empty_cart")
+    job["phase"] = "empty_cart"
+    await driver.empty_cart()
+    phases.append("shop")
+    job["phase"] = "shop"
+    await driver.add_items(list(job.get("items") or []))
+
+    paid = await _dia_pay(job, driver, phases, now_ms())
+    return emit(paid)
+
+
+async def dia_operator_worker(job: dict) -> None:
+    """Server entry. A page driver is the protocol the tests fake. No driver, no order."""
+    from coto_real import _fail
+
+    job.pop("shopper", None)
+    job.pop("card", None)
+    try:
+        job.update(**_fail("login", "ops_unavailable", []))
+    finally:
+        _scrub_address(job)
+        job.pop("delivery", None)
+        job.pop("shopper", None)
+        job.pop("card", None)
 
 
 async def _alerts(page: Page) -> list[str]:

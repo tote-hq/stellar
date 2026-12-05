@@ -103,9 +103,6 @@ export function fulfillmentFor(chain: 'dia' | 'coto', ctx: FulfillmentContext): 
   if (parsed.reason === 'bad_config') return { mode: 'off', reason: 'bad_config' };
   if (parsed.reason === 'not_configured') return { mode: 'off', reason: 'not_configured' };
   if (parsed.mode === 'off') return { mode: 'off' };
-  // Día operator is not built yet. The reason is `not_implemented`, not a
-  // missing account, so a later issue can remove this rule alone.
-  if (chain === 'dia' && parsed.mode === 'operator') return { mode: 'off', reason: 'not_implemented' };
   if (parsed.mode === 'self') {
     if (!ctx.manualAvailable) return { mode: 'off', reason: 'manual_unavailable' };
     return { mode: 'self' };

@@ -138,7 +138,7 @@ class JobIn(BaseModel):
     shopper: Shopper | None = None
     delivery: Delivery | None = None
     card: Card | None = None
-    mode: Literal['legacy', 'manual', 'coto_real'] = 'legacy'
+    mode: Literal['legacy', 'manual', 'coto_real', 'dia_operator'] = 'legacy'
     fulfillment: Literal['home', 'pickup'] = 'home'
     city: str | None = Field(default=None, max_length=80, repr=False)
     buyer: str | None = Field(default=None, pattern=r'^[1-9A-HJ-NP-Za-km-z]{32,44}$')
@@ -203,6 +203,12 @@ async def worker() -> None:
             await coto_real_worker(job)
             busy = False
             continue
+        if job.get('mode') == 'dia_operator':
+            from checkout import dia_operator_worker
+
+            await dia_operator_worker(job)
+            busy = False
+            continue
         job.update(status="running", phase="login", started=time.time())
 
         def on_phase(name: str) -> None:
@@ -263,6 +269,43 @@ async def health() -> dict:
 
 @app.post("/jobs", dependencies=[Depends(auth)])
 async def create(body: JobIn) -> dict:
+    if body.mode == 'dia_operator':
+        # Before the Coto branch so that branch's source check still ends at shopper.
+        home = body.fulfillment != 'pickup'
+        account_id = (body.account_id or "").strip().lower()
+        if body.shopper is not None or body.card is not None or not re.fullmatch(r"dia-[0-9]+", account_id):
+            print("POST /jobs rejected dia_operator field=account", flush=True)
+            raise HTTPException(422, 'invalid dia operator job')
+        if home and body.delivery is None:
+            print("POST /jobs rejected dia_operator field=delivery", flush=True)
+            raise HTTPException(422, 'invalid dia operator job')
+        for existing in jobs.values():
+            if existing.get("order_id") == body.order_id and existing.get("mode") == "dia_operator":
+                return {"job_id": existing["job_id"]}
+        job_id = uuid.uuid4().hex
+        jobs[job_id] = {
+            "job_id": job_id, "order_id": body.order_id, "status": "queued", "phase": "queued",
+            "mode": "dia_operator", "items": [item_payload(i) for i in body.items], "created": time.time(),
+            "fulfillment": body.fulfillment,
+            "account_id": account_id,
+            "delivery": body.delivery.model_dump() if body.delivery else None,
+        }
+        if body.city:
+            jobs[job_id]["city"] = body.city.strip()
+        if body.cap_remaining_centavos is not None:
+            jobs[job_id]["cap_remaining_centavos"] = body.cap_remaining_centavos
+        if body.approved_goods_centavos is not None:
+            jobs[job_id]["approved_goods_centavos"] = body.approved_goods_centavos
+        if body.shipping_provision_centavos is not None:
+            jobs[job_id]["shipping_provision_centavos"] = body.shipping_provision_centavos
+        if body.locked_total_centavos is not None:
+            jobs[job_id]["locked_total_centavos"] = body.locked_total_centavos
+        if body.basket_hash:
+            jobs[job_id]["basket_hash"] = body.basket_hash
+        if body.escrow_deadline is not None:
+            jobs[job_id]["escrow_deadline"] = body.escrow_deadline
+        await queue.put(job_id)
+        return {"job_id": job_id}
     if body.mode == 'coto_real':
         home = body.fulfillment != 'pickup'
         city = (body.city or '').strip() or (body.delivery.city.strip() if body.delivery else '')

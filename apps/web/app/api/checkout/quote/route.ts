@@ -30,6 +30,8 @@ import { NO_DELIVERY, quoteShipping, type ShippingLocation } from '../../../../l
 import { checkoutStore } from '../../../../lib/checkout/store.ts';
 import { checkoutConfig, getConfig, memberFlow, retailerSearch } from '../../../../lib/config.ts';
 import { fulfillmentFor, operatorAvailable } from '../../../../lib/checkout/mode.ts';
+import { DIA_HOME_MINIMUM_CENTAVOS, DIA_HOME_MINIMUM_COPY } from '../../../../lib/checkout/minimums.ts';
+import { orderFitsCaps } from '../../../../lib/checkout/operator-pool.ts';
 import { manualAvailable, manualMember, manualStatus } from '../../../../lib/checkout/manual-server.ts';
 import { MANUAL_KIND, SERVICE_FEE_CENTS, SERVICE_FEE_UNITS, serviceOrderId, VIEWER_SECONDS } from '../../../../lib/checkout/manual-policy.ts';
 import { hasDatabase, db } from '../../../../lib/db.ts';
@@ -97,6 +99,7 @@ export async function POST(req: Request): Promise<Response> {
     checkoutKind?: unknown;
     postalCode?: unknown;
     sessionId?: unknown;
+    fulfillment?: unknown;
   } | null;
   if (!isCart(body?.cart)) return Response.json({ error: 'Falta el changuito.' }, { status: 400 });
   const cart = body.cart;
@@ -162,10 +165,26 @@ export async function POST(req: Request): Promise<Response> {
   const config = await getConfig();
   const dia = await resolveChain('dia', config);
   if (dia.decided.mode === 'off') return refuseChain('dia', dia.decided.reason);
+  const operator = dia.decided.mode === 'operator';
+  const fulfillment = body.fulfillment === 'pickup' ? 'pickup' : 'home';
+  // Home minimum and caps are decided before anything is stored. Unset caps
+  // read 0, so a Día operator quote is refused until a person sets them.
+  if (operator) {
+    if (fulfillment === 'home' && cart.total.centavos < DIA_HOME_MINIMUM_CENTAVOS) {
+      return Response.json({ error: DIA_HOME_MINIMUM_COPY }, { status: 400 });
+    }
+    if (!orderFitsCaps('dia', cart.total.centavos, {
+      perOrder: dia.row.caps.dia.per_order_centavos,
+      daily: dia.row.caps.dia.daily_centavos,
+    })) {
+      console.warn('[checkout] fulfillment', 'dia', 'cap');
+      return Response.json({ error: 'Día no está tomando pedidos ahora.' }, { status: 400 });
+    }
+  }
   // The compared basket locks goods plus the 20% fee. It is never the 0.10 preparation fee.
   // A wallet that is not admitted to manual checkout keeps today's demo run.
-  const manual = !compare && dia.decided.mode === 'self' && (await manualMember(user.address));
-  const mode = manual ? 'live' as const : dia.decided.mode === 'mock' ? 'mock' as const : 'demo' as const;
+  const manual = !operator && !compare && dia.decided.mode === 'self' && (await manualMember(user.address));
+  const mode = operator ? 'live' as const : manual ? 'live' as const : dia.decided.mode === 'mock' ? 'mock' as const : 'demo' as const;
   const manualFlow = memberFlow(manual, config);
 
   // The postal code the shopper browsed with: prices, stock and envío are all quoted per area.
@@ -187,10 +206,15 @@ export async function POST(req: Request): Promise<Response> {
   const override = Number(process.env.ARS_PER_USD);
   let rate, shipping;
   try {
-    [rate, shipping] = await Promise.all([
-      quoteRate(Number.isFinite(override) && override > 0 ? { override } : {}),
-      quoteShipping(cart.retailer, lines, location),
-    ]);
+    if (operator && fulfillment === 'pickup') {
+      rate = await quoteRate(Number.isFinite(override) && override > 0 ? { override } : {});
+      shipping = { centavos: 0, sla: 'pickup' };
+    } else {
+      [rate, shipping] = await Promise.all([
+        quoteRate(Number.isFinite(override) && override > 0 ? { override } : {}),
+        quoteShipping(cart.retailer, lines, location),
+      ]);
+    }
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
     console.warn('[checkout] quote failed', why);
@@ -259,11 +283,25 @@ export async function POST(req: Request): Promise<Response> {
     postalCode: location.postalCode,
     totalDisplay: cart.total.display,
     retailer: cart.retailer,
-    lines: lines.map((l) => ({ name: l.name, skuId: l.skuId, quantity: l.quantity, lineTotal: l.lineTotal.display })),
+    lines: lines.map((l) => ({
+      name: l.name,
+      skuId: l.skuId,
+      quantity: l.quantity,
+      lineTotal: operator ? String(l.lineTotal.centavos) : l.lineTotal.display,
+    })),
     handoffUrl,
     createdAt: Date.now(),
     mode,
-    fulfillmentMode: { mode: mode === 'live' ? 'self' as const : mode === 'mock' ? 'mock' as const : 'dry_run' as const },
+    fulfillmentMode: operator
+      ? { mode: 'operator' as const }
+      : { mode: mode === 'live' ? 'self' as const : mode === 'mock' ? 'mock' as const : 'dry_run' as const },
+    ...(operator
+      ? {
+          fulfillment,
+          lockCentavos: cart.total.centavos + shipping.centavos,
+          shippingProvisionCentavos: fulfillment === 'home' ? shipping.centavos : 0,
+        }
+      : {}),
     ...(manualFlow ? { manualFlow } : {}),
     ...(comparison ? { comparison } : {}),
     ...(path ? { checkoutPath: path } : {}),
