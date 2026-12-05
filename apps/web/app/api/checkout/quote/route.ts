@@ -328,6 +328,13 @@ export async function POST(req: Request): Promise<Response> {
     programId: contractIds(DEFAULT_NETWORK).escrowId,
     usdcMint: contractIds(DEFAULT_NETWORK).usdcId,
     mode,
+    fulfillmentMode: operator
+      ? 'operator' as const
+      : manual
+        ? 'self' as const
+        : mode === 'mock'
+          ? 'mock' as const
+          : 'dry_run' as const,
     ...(comparison ? { comparison } : {}),
     ...(path ? { checkoutPath: path } : {}),
   };

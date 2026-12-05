@@ -1,0 +1,42 @@
+/* Shopper screens for the three modes. Text sits on the same light plate
+   the rest of checkout uses. The dark query pins those pairs so an OS dark
+   theme does not paint them onto a dark canvas. */
+.ck-screen {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  background: var(--surface);
+  color: var(--text);
+  color-scheme: light;
+}
+.ck-screen-title { margin: 0; font-size: 18px; line-height: 1.3; color: var(--text); }
+.ck-screen-lead { margin: 0; font-size: 15px; line-height: 1.45; color: var(--text); }
+.ck-screen-muted { margin: 0; font-size: 14px; line-height: 1.45; color: var(--muted); }
+.ck-screen-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ck-screen-step { display: flex; align-items: center; gap: 8px; min-height: 44px; color: var(--text); }
+.ck-screen-amounts { margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.ck-screen-amounts div { display: flex; justify-content: space-between; gap: 12px; min-height: 44px; align-items: center; }
+.ck-screen-amounts dt { color: var(--muted); }
+.ck-screen-amounts dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; }
+@media (prefers-color-scheme: dark) {
+  .ck-screen {
+    background: #ffffff;
+    color: #2a1a14;
+    color-scheme: light;
+  }
+  .ck-screen-title,
+  .ck-screen-lead,
+  .ck-screen-step,
+  .ck-screen-amounts dd { color: #2a1a14; }
+  .ck-screen-muted,
+  .ck-screen-amounts dt { color: #4a332c; }
+}

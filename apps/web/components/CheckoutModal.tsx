@@ -8,8 +8,10 @@ import { lockFailureCode, refundFailureCode } from '../lib/funnel';
 import { track } from '../lib/analytics';
 import type { Receipt } from '../lib/chat-store.ts';
 import { chunksForShortfall } from '../lib/faucet-policy.ts';
-import { escrowCopy } from '../lib/checkout/copy.ts';
+import { challengeScreen, type ChallengeScreen } from '../lib/checkout/challenge-screen.ts';
+import { escrowCopy, screenCopy } from '../lib/checkout/copy.ts';
 import type { QuoteResponse, StatusResponse } from '../lib/checkout/types.ts';
+import type { Lang } from '../lib/lang.ts';
 import { OpenConfirmationPending, recoverOpen, submitOpen, type OpenSubmission } from '../lib/checkout/open-submission.ts';
 import type { PublicProfile } from '../lib/profile.ts';
 import { faucetOnNetwork } from '../lib/faucet-auth.ts';
@@ -127,6 +129,7 @@ export function CheckoutModal({
 
   const [quote, setQuote] = useState<QuoteResponse | null>(null);
   const [status, setStatus] = useState<StatusResponse | null>(null);
+  const [promptAnswer, setPromptAnswer] = useState('');
   const [step, setStep] = useState<Step>('login');
   const [error, setError] = useState<string | null>(null);
   const [cardSent, setCardSent] = useState(false);
@@ -255,10 +258,36 @@ export function CheckoutModal({
   const manual = quote?.checkoutKind === 'manual_fee_v1';
   const demo = quote?.mode === 'demo' || status?.mode === 'demo';
   const cotoPay = payRetailer === 'coto';
+  const operatorCheckout = quote?.fulfillmentMode === 'operator' || status?.fulfillmentMode === 'operator';
   // Only a run that logs into Día needs the login, and it has to be saved first.
   // A Coto mock never asks for the Día email, password, or DNI.
-  const needsDia = Boolean(quote) && !cotoPay && !demo && (!profile?.complete || editing);
-  const ready = cotoPay || demo || (Boolean(profile?.complete) && !editing);
+  // An operator order pays Changuito, so a missing Día account is not a stop.
+  const needsDia = Boolean(quote) && !cotoPay && !demo && !operatorCheckout && (!profile?.complete || editing);
+  const ready = cotoPay || demo || operatorCheckout || (Boolean(profile?.complete) && !editing);
+  const modeScreen = status
+    ? challengeScreen({
+      stage: status.stage,
+      phase: status.phase,
+      payment: status.payment,
+      fulfillmentMode: status.fulfillmentMode ?? quote?.fulfillmentMode,
+      queuePosition: status.queuePosition,
+      challenge: status.challenge,
+      chargedTotalCentavos: status.chargedTotalCentavos,
+      approvedCentavos: status.approvedCentavos,
+      code: status.code,
+      error: status.error,
+      storeOrderId: status.storeOrderId,
+    })
+    : null;
+  const sendPrompt = () => {
+    const answer = promptAnswer.trim();
+    if (!quote || !answer) return;
+    void fetchAs({ address: wallet.address, sign: wallet.accessToken }, '/api/checkout/prompt', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ orderId: quote.orderId, answer }),
+    }).then(() => setPromptAnswer(''));
+  };
 
   // Saved before the lock, not after: a run that would stop at Día's login
   // page is a lock and a refund for nothing.
@@ -579,6 +608,11 @@ export function CheckoutModal({
 
           {(step === 'review' || step === 'locking') && quote ? (
             <div className="ck-pay" data-testid="checkout-lock-step">
+              {operatorCheckout ? (
+                <CheckoutModeScreen screen={{ id: 'op_pay' }} lang={lang} />
+              ) : !demo && !manual ? (
+                <CheckoutModeScreen screen={{ id: 'approve' }} lang={lang} />
+              ) : null}
               <dl className="ck-totals" data-testid="checkout-breakdown">
                 <div className="ck-total-line">
                   <dt>{copy.subtotalLabel}</dt>
@@ -624,7 +658,7 @@ export function CheckoutModal({
                 <p className="ck-note ck-demo" data-testid="checkout-demo-note">
                   {copy.demoNote}
                 </p>
-              ) : !needsDia ? (
+              ) : operatorCheckout ? null : !needsDia ? (
                 <div className="ck-delivery" data-testid="checkout-dia-profile">
                   <h3 className="ck-title">{copy.diaTitle}</h3>
                   <p className="ck-note">{copy.profileUsing(profile?.email ?? '')}</p>
@@ -722,7 +756,20 @@ export function CheckoutModal({
 
           {step === 'shopping' && manual && quote && !steppedFlow ? <ManualPaymentPanel orderId={quote.orderId} status={status} onUpdate={setStatus} /> : null}
 
-          {step === 'shopping' && !manual ? (
+          {step === 'shopping' && !manual && operatorCheckout && modeScreen ? (
+            <div className="ck-pay" data-testid="checkout-shopping-step">
+              <CheckoutModeScreen
+                screen={modeScreen}
+                lang={lang}
+                prompt={status?.prompt}
+                answer={promptAnswer}
+                onAnswer={setPromptAnswer}
+                onSubmit={sendPrompt}
+              />
+            </div>
+          ) : null}
+
+          {step === 'shopping' && !manual && !operatorCheckout ? (
             <div className="ck-pay" data-testid="checkout-shopping-step">
               <p className="ck-ok">{copy.lockedNote}</p>
               <p className="ck-waiting" role="status" data-testid="checkout-phase">
@@ -740,7 +787,14 @@ export function CheckoutModal({
             </div>
           ) : null}
 
-          {step === 'done' ? (
+          {step === 'done' && operatorCheckout ? (
+            <CheckoutModeScreen
+              screen={modeScreen?.id === 'done' ? modeScreen : { id: 'done', storeOrderId: status?.storeOrderId }}
+              lang={lang}
+            />
+          ) : null}
+
+          {step === 'done' && !operatorCheckout ? (
             <div className="ck-pay" data-testid="checkout-done-step">
               <h3 className="ck-ok">{demo ? copy.demoDoneTitle : copy.doneTitle}</h3>
               <p className="ck-lead">{demo ? copy.demoDoneLead : copy.doneLead(status?.storeOrderId ?? null)}</p>
@@ -750,7 +804,16 @@ export function CheckoutModal({
             </div>
           ) : null}
 
-          {step === 'refunded' ? (
+          {step === 'refunded' && operatorCheckout ? (
+            <div className="ck-pay" data-testid="checkout-refunded-step">
+              <CheckoutModeScreen
+                screen={modeScreen?.id === 'refunded' ? modeScreen : { id: 'refunded', line: status?.error ?? undefined }}
+                lang={lang}
+              />
+            </div>
+          ) : null}
+
+          {step === 'refunded' && !operatorCheckout ? (
             <div className="ck-pay" data-testid="checkout-refunded-step">
               <h3 className="pay-warn">{copy.refundedTitle}</h3>
               <p className="ck-lead">
@@ -803,5 +866,156 @@ export function CheckoutModal({
         </button>
       </section>
     </div>
+  );
+}
+
+/** Artboards 1, 2 and 5, plus O1 and O2. No code field, no CAPTCHA, no viewer. */
+export function CheckoutModeScreen({
+  screen,
+  lang,
+  prompt,
+  answer,
+  onAnswer,
+  onSubmit,
+}: {
+  screen: ChallengeScreen;
+  lang: Lang;
+  prompt?: StatusResponse['prompt'];
+  answer?: string;
+  onAnswer?: (value: string) => void;
+  onSubmit?: () => void;
+}) {
+  const copy = screenCopy(lang);
+  if (screen.id === 'op_pay') {
+    return (
+      <section className="ck-screen" data-testid="checkout-screen-op-pay">
+        <h3 className="ck-screen-title">{copy.opPayTitle}</h3>
+        <p className="ck-screen-lead">{copy.opPayLead}</p>
+      </section>
+    );
+  }
+  if (screen.id === 'approve') {
+    return (
+      <section className="ck-screen" data-testid="checkout-screen-approve">
+        <h3 className="ck-screen-title">{copy.approveTitle}</h3>
+        <p className="ck-screen-lead">{copy.approveLead}</p>
+      </section>
+    );
+  }
+  if (screen.id === 'op_queue') {
+    return (
+      <section className="ck-screen" data-testid="checkout-screen-op-queue" aria-live="polite">
+        <h3 className="ck-screen-title">{copy.queueTitle}</h3>
+        {typeof screen.queuePosition === 'number' ? (
+          <p className="ck-screen-lead" data-testid="checkout-queue-position">{copy.queuePosition(screen.queuePosition)}</p>
+        ) : null}
+        <p className="ck-screen-muted">{copy.queueNote}</p>
+      </section>
+    );
+  }
+  if (screen.id === 'question') {
+    return (
+      <section className="ck-screen" data-testid="checkout-screen-question">
+        <h3 className="ck-screen-title">{copy.questionTitle}</h3>
+        <dl className="ck-screen-amounts">
+          {typeof screen.storeCentavos === 'number' ? (
+            <div>
+              <dt>{copy.storeLabel}</dt>
+              <dd data-testid="checkout-amount-store">{pesos(screen.storeCentavos)}</dd>
+            </div>
+          ) : null}
+          {typeof screen.approvedCentavos === 'number' ? (
+            <div>
+              <dt>{copy.approvedLabel}</dt>
+              <dd data-testid="checkout-amount-approved">{pesos(screen.approvedCentavos)}</dd>
+            </div>
+          ) : null}
+        </dl>
+        {prompt ? (
+          <form
+            data-testid="checkout-prompt"
+            onSubmit={(event) => {
+              event.preventDefault();
+              onSubmit?.();
+            }}
+          >
+            <p className="ck-screen-lead">{prompt.label}</p>
+            {prompt.options && prompt.options.length > 0 ? (
+              prompt.options.map((option) => (
+                <label key={option.value} className="ck-screen-step">
+                  <input
+                    type="radio"
+                    name="prompt"
+                    value={option.value}
+                    data-testid="checkout-prompt-input"
+                    onChange={() => onAnswer?.(option.value)}
+                  />
+                  {option.label}
+                </label>
+              ))
+            ) : (
+              <input
+                data-testid="checkout-prompt-input"
+                value={answer ?? ''}
+                onChange={(event) => onAnswer?.(event.target.value)}
+                style={{ minHeight: 44 }}
+              />
+            )}
+            <button type="submit" className="btn" data-testid="checkout-prompt-submit">
+              {copy.promptSubmit}
+            </button>
+          </form>
+        ) : screen.label ? <p className="ck-screen-lead">{screen.label}</p> : null}
+      </section>
+    );
+  }
+  if (screen.id === 'done') {
+    return (
+      <section className="ck-screen ck-pay" data-testid="checkout-screen-done">
+        <h3 className="ck-screen-title">{copy.doneTitle}</h3>
+        <p className="ck-screen-lead">{copy.doneLead(screen.storeOrderId)}</p>
+        <dl className="ck-screen-amounts">
+          {typeof screen.approvedCentavos === 'number' ? (
+            <div>
+              <dt>{copy.approvedLabel}</dt>
+              <dd data-testid="checkout-amount-approved">{pesos(screen.approvedCentavos)}</dd>
+            </div>
+          ) : null}
+          {typeof screen.chargedCentavos === 'number' ? (
+            <div>
+              <dt>{copy.chargedLabel}</dt>
+              <dd data-testid="checkout-amount-charged">{pesos(screen.chargedCentavos)}</dd>
+            </div>
+          ) : null}
+        </dl>
+        {screen.coincide ? <p className="ck-screen-lead" data-testid="checkout-coincide">{copy.coincide}</p> : null}
+      </section>
+    );
+  }
+  if (screen.id === 'refunded') {
+    return (
+      <section className="ck-screen" data-testid="checkout-screen-refunded">
+        <h3 className="ck-screen-title">{copy.refundedTitle}</h3>
+        {screen.line ? <p className="ck-screen-lead">{screen.line}</p> : null}
+      </section>
+    );
+  }
+  const steps = copy.progressSteps;
+  return (
+    <section className="ck-screen" data-testid="checkout-screen-progress" aria-live="polite">
+      <h3 className="ck-screen-title">{copy.progressTitle}</h3>
+      <ol className="ck-screen-steps">
+        {steps.map((label, index) => (
+          <li
+            key={label}
+            className="ck-screen-step"
+            aria-current={index === 1 ? 'step' : undefined}
+          >
+            <span aria-hidden="true">{index + 1}</span>
+            {label}
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }

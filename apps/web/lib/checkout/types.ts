@@ -38,6 +38,11 @@ export interface QuoteResponse {
    */
   mode: 'live' | 'demo' | 'mock';
   /**
+   * Chain mode resolved at quote. Absent on quotes from before it was sent.
+   * `dry_run` keeps today's demo copy; `self` keeps the manual screens.
+   */
+  fulfillmentMode?: 'off' | 'mock' | 'dry_run' | 'self' | 'operator';
+  /**
    * Set when this quote compared the Día basket with the Coto catalog.
    * `amountCents` already includes `feeUsdCents` (may be 0). Coto is not checked out.
    */
@@ -79,6 +84,29 @@ export interface StatusResponse {
    * or the run is taking far longer than it should. Null when all is well.
    */
   alert: CheckoutAlert | null;
+  /** Chain mode stored on the order. Absent on older statuses. */
+  fulfillmentMode?: 'off' | 'mock' | 'dry_run' | 'self' | 'operator';
+  /** Place in the operator queue. Absent once a job has started. */
+  queuePosition?: number;
+  /** Store total after pay, in centavos. Artboard 5. */
+  chargedTotalCentavos?: number;
+  /** Total the shopper approved, in centavos. Artboard 5. */
+  approvedCentavos?: number;
+  /** Worker failure code. The screen shows shopperCopy, never this string. */
+  code?: string;
+  /** A shopper question. Operator challenges are stripped before this field. */
+  challenge?: {
+    kind?: string;
+    audience?: string;
+    label?: string;
+    storeCentavos?: number;
+    approvedCentavos?: number;
+  };
+  prompt?: {
+    label: string;
+    fieldRef?: string | null;
+    options?: { label: string; value: string; suggested?: boolean }[] | null;
+  };
 }
 
 export type CheckoutAlert = 'resolver_failed' | 'stuck';

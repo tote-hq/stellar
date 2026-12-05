@@ -114,6 +114,8 @@ export interface CheckoutRecord {
   alertLogged?: 'resolver_failed' | 'stuck';
   /** Store total the worker reported after a placed pay, in centavos. */
   chargedTotalCentavos?: number;
+  /** Worker failure code kept so a later poll can show shopperCopy. Not a secret. */
+  resultCode?: string;
   /** The unknown-outcome operator alert has already been logged for this order. */
   unknownAlerted?: boolean;
 }

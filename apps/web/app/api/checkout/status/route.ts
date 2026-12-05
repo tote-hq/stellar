@@ -31,7 +31,7 @@ import { readOrder, refundOrder, settleOrder } from '../../../../lib/checkout/es
 import { refundReason } from '../../../../lib/checkout/failure.ts';
 import { checkoutAlert, operatorUnknownAlert, resolverFailureCode, resolverLogLine } from '../../../../lib/checkout/resolver-alert.ts';
 import { advanceQueuedOperator, applyOperatorRelease } from '../../../../lib/checkout/coto-real-start.ts';
-import { pause, releaseAllowed } from '../../../../lib/checkout/operator-pool.ts';
+import { pause, queuePosition, releaseAllowed } from '../../../../lib/checkout/operator-pool.ts';
 import { checkoutConfig, getConfig } from '../../../../lib/config.ts';
 import { readJob } from '../../../../lib/checkout/sandbox.ts';
 import { checkoutStore, type CheckoutRecord } from '../../../../lib/checkout/store.ts';
@@ -49,23 +49,46 @@ export const dynamic = 'force-dynamic';
 const g = globalThis as { __chgClosing?: Set<string> };
 const closing = (g.__chgClosing ??= new Set());
 
+interface ReplyExtra {
+  phase?: string;
+  queuePosition?: number;
+  challenge?: Record<string, unknown>;
+  prompt?: ShopperPrompt | null;
+}
+
+function approvedCentavos(rec: CheckoutRecord): number | undefined {
+  if (typeof rec.lockCentavos === 'number' && rec.lockCentavos >= 0) return rec.lockCentavos;
+  return undefined;
+}
+
 function reply(
   rec: CheckoutRecord,
   stage: StatusResponse['stage'],
   note?: string | null,
   prompt?: ShopperPrompt | null,
   leak?: Record<string, unknown>,
+  extra?: ReplyExtra,
 ): Response {
+  const approved = rec.fulfillmentMode?.mode === 'operator' ? approvedCentavos(rec) : undefined;
+  const shared = {
+    ...(rec.fulfillmentMode ? { fulfillmentMode: rec.fulfillmentMode.mode } : {}),
+    ...(typeof rec.chargedTotalCentavos === 'number' ? { chargedTotalCentavos: rec.chargedTotalCentavos } : {}),
+    ...(approved != null ? { approvedCentavos: approved } : {}),
+    ...(typeof extra?.queuePosition === 'number' ? { queuePosition: extra.queuePosition } : {}),
+    ...(rec.resultCode ? { code: rec.resultCode } : {}),
+  };
   if (cotoRealRecord(rec)) {
     const body = cotoShopperBody(rec, stage, note ?? null, prompt);
-    if (typeof rec.chargedTotalCentavos === 'number') body.chargedTotalCentavos = rec.chargedTotalCentavos;
+    Object.assign(body, shared);
+    if (!body.fulfillmentMode) body.fulfillmentMode = 'operator';
     const shown = leak ? shopperStatus({ ...body, ...leak }) : body;
     return Response.json(shown, { headers: { 'cache-control': 'no-store' } });
   }
+  const asked = extra?.prompt ?? prompt;
   const res: StatusResponse = {
     orderId: rec.orderId,
     stage,
-    phase: rec.phase ?? null,
+    phase: extra?.phase ?? rec.phase ?? null,
     payment: rec.payment ?? null,
     storeOrderId: rec.storeOrderId ?? null,
     openSig: rec.openSig ?? null,
@@ -75,6 +98,9 @@ function reply(
     error: rec.error ?? null,
     mode: rec.mode ?? null,
     alert: stage === 'shopping' ? checkoutAlert(rec, Date.now()) : null,
+    ...shared,
+    ...(extra?.challenge ? { challenge: extra.challenge } : {}),
+    ...(asked ? { prompt: asked } : {}),
   };
   return Response.json(res, { headers: { 'cache-control': 'no-store' } });
 }
@@ -119,6 +145,13 @@ export async function GET(req: Request): Promise<Response> {
   if (!rec.jobId && cotoRealRecord(rec) && rec.operatorQueuedAt) {
     return advanceQueuedOperator(rec);
   }
+  if (!rec.jobId && rec.operatorQueuedAt && rec.fulfillmentMode?.mode === 'operator' && rec.retailer === 'dia') {
+    const position = await queuePosition('dia', rec.orderId);
+    return reply(rec, 'shopping', null, null, undefined, {
+      phase: 'queued',
+      ...(typeof position === 'number' ? { queuePosition: position } : {}),
+    });
+  }
   if (!rec.jobId) return reply(rec, 'quoted');
 
   let finished: 'settle' | 'refund' | null = null;
@@ -126,6 +159,7 @@ export async function GET(req: Request): Promise<Response> {
   let note: string | null = null;
   let prompt: ShopperPrompt | null = null;
   let leak: Record<string, unknown> | undefined;
+  let diaExtra: ReplyExtra | undefined;
   if (rec.jobId === 'none') {
     finished = 'refund';
     if (cotoRealRecord(rec)) {
@@ -136,6 +170,11 @@ export async function GET(req: Request): Promise<Response> {
     try {
       const job = await readJob(rec.jobId);
       rec.phase = job.phase;
+      const chargedNow = job.result?.charged_total_centavos;
+      if (typeof chargedNow === 'number' && Number.isSafeInteger(chargedNow) && chargedNow >= 0) {
+        rec.chargedTotalCentavos = chargedNow;
+      }
+      if (typeof job.result?.code === 'string' && job.result.code) rec.resultCode = job.result.code;
       if (cotoRealRecord(rec)) {
         leak = statusLeak(job);
         const charged = job.result?.charged_total_centavos;
@@ -277,6 +316,23 @@ export async function GET(req: Request): Promise<Response> {
             charged: typeof charged === 'number' ? charged : 0,
           };
         }
+      } else {
+        const visible = shopperStatus({ challenge: job.challenge, prompt: job.prompt });
+        const challenge = visible.challenge && typeof visible.challenge === 'object'
+          ? visible.challenge as Record<string, unknown>
+          : undefined;
+        const asked = job.prompt?.label
+          ? shopperPrompt({
+            label: job.prompt.label,
+            fieldRef: job.prompt.fieldRef ?? null,
+            options: job.prompt.options ?? null,
+          })
+          : null;
+        diaExtra = {
+          ...(challenge ? { challenge } : {}),
+          ...(asked ? { prompt: asked } : {}),
+        };
+        if (asked) prompt = asked;
       }
     } catch (err) {
       // A sandbox we cannot reach is not yet a failed job; keep polling. The
@@ -298,7 +354,7 @@ export async function GET(req: Request): Promise<Response> {
   if (!finished || closing.has(orderId)) {
     noteAlert(rec);
     await store.set(rec);
-    return reply(rec, 'shopping', note, prompt, leak);
+    return reply(rec, 'shopping', note, prompt, leak, diaExtra);
   }
 
   if (cotoRealRecord(rec)) {

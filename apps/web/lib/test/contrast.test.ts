@@ -54,6 +54,40 @@ test('the modo real badge is espresso on sunflower, and clears 4.5:1', () => {
   assert.ok(r >= 4.5, `espresso on sunflower: ${r.toFixed(2)}`);
 });
 
+test('UI-09 checkout screen text clears 4.5:1 in light and dark', () => {
+  const screenCss = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../app/checkout-screen.css'), 'utf8');
+  const block = (selector: string, from = 0) => {
+    const at = screenCss.indexOf(selector, from);
+    assert.ok(at >= 0, `${selector} is not in checkout-screen.css`);
+    return screenCss.slice(at, screenCss.indexOf('}', at));
+  };
+  const light = block('.ck-screen {');
+  assert.match(light, /color:\s*var\(--text\)/);
+  assert.match(light, /background:\s*var\(--surface\)/);
+  assert.match(block('.ck-screen-muted'), /color:\s*var\(--muted\)/);
+  assert.match(css, /--text:\s*var\(--chg-espresso\)/);
+  assert.match(css, /--surface:\s*#ffffff/);
+  assert.equal(token('muted'), '#4a332c');
+  const darkAt = screenCss.indexOf('@media (prefers-color-scheme: dark)');
+  const dark = block('.ck-screen {', darkAt);
+  assert.match(dark, /background:\s*#ffffff/);
+  assert.match(dark, /color:\s*#2a1a14/);
+  assert.match(block('.ck-screen-muted', darkAt), /#4a332c/);
+  const plate = '#ffffff';
+  const page = token('chg-offwhite');
+  for (const [name, ink, ground] of [
+    ['light title', token('chg-espresso'), plate],
+    ['light secondary', token('muted'), plate],
+    ['light title on the page', token('chg-espresso'), page],
+    ['light secondary on the page', token('muted'), page],
+    ['dark title', '#2a1a14', plate],
+    ['dark secondary', '#4a332c', plate],
+  ] as const) {
+    const value = ratio(ink, ground);
+    assert.ok(value >= 4.5, `${name}: ${value.toFixed(2)}`);
+  }
+});
+
 test('--warn-ink still clears 4.5:1 on both surfaces it is used on', () => {
   const ink = token('warn-ink');
   assert.ok(ratio(ink, '#ffffff') >= 4.5, `on --surface: ${ratio(ink, '#ffffff').toFixed(2)}`);
