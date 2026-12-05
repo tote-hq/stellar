@@ -210,9 +210,11 @@ describe('checkout fulfillment FM-01…FM-22', () => {
     assert.equal(validateCheckout(derivedCheckoutValue({})).ok, true);
   });
 
-  it('FM-21 Día operator is off until that mode exists', () => {
+  it('FM-21 Día operator resolves when an account can run', () => {
+    // Issue 7 removes the temporary not_implemented pin. No reported account
+    // is DO-06, which refuses before the lock.
     const row = rowOf({ checkout: { dia: { mode: 'operator' } } });
-    assert.deepEqual(fulfillmentFor('dia', ctx(row)), { mode: 'off', reason: 'not_implemented' });
+    assert.deepEqual(fulfillmentFor('dia', ctx(row)), { mode: 'operator' });
   });
 
   it('FM-22 a partial row from the pre-merge set keeps Día on the old key', () => {

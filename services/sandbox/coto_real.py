@@ -194,8 +194,11 @@ def viewer_open(job) -> bool:
 
 
 def screen_open(job) -> bool:
-    """The admin screen is any Coto job the sandbox still holds. Phase does not matter."""
-    return isinstance(job, dict) and job.get("mode") == "coto_real"
+    """The admin screen is a Coto job or a Día operator job the sandbox still holds.
+
+    Phase does not matter. A captcha on either chain is the same ticket.
+    """
+    return isinstance(job, dict) and job.get("mode") in ("coto_real", "dia_operator")
 
 
 def issue_screen_ticket(job, now: int) -> str | None:
