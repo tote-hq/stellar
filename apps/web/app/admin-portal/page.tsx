@@ -81,6 +81,9 @@ export default function AdminDesk() {
     <main data-testid="admin-notifications" style={{ padding: '1.5rem 2rem', color: 'var(--text)' }}>
       <header style={{ display: 'flex', gap: '1.5rem', alignItems: 'center', margin: '0 0 1rem' }}>
         <h1 id="admin-pedidos-title" style={{ margin: 0 }}>Pedidos</h1>
+        <a href="/console" style={{ minHeight: 44, minWidth: 44, display: 'inline-flex', alignItems: 'center' }}>
+          Consola
+        </a>
         <a href="/usdc" style={{ minHeight: 44, minWidth: 44, display: 'inline-flex', alignItems: 'center' }}>
           Moneda de prueba
         </a>

@@ -25,6 +25,7 @@
 import { createHash } from 'node:crypto';
 
 import { cotoDemoPayRecord, cotoRealRecord, settleBasis } from '../../../../lib/checkout/coto-guard.ts';
+import { needsHumanBody } from '../../../../lib/admin/operator-console.ts';
 import { adminStore } from '../../../../lib/admin/store.ts';
 import { COTO_REAL_WAIT, cotoRealOutcome, cotoShopperBody, shopperCopy, shopperPrompt, shopperStatus, statusLeak, type ShopperPrompt } from '../../../../lib/checkout/coto-real.ts';
 import { readOrder, refundOrder, settleOrder } from '../../../../lib/checkout/escrow-server.ts';
@@ -189,7 +190,7 @@ export async function GET(req: Request): Promise<Response> {
         if (job.status === 'running' && job.phase === 'needs_human') {
           note = COTO_REAL_WAIT;
           try {
-            await adminStore().notifyOnce('needs_human', rec.orderId, 'El pago necesita a una persona.');
+            await adminStore().notifyOnce('needs_human', rec.orderId, needsHumanBody(job.challenge?.kind));
           } catch (err) {
             console.error('[checkout/status] notify', err instanceof Error ? err.name : 'insert');
           }

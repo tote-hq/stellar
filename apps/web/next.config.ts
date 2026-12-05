@@ -30,7 +30,7 @@ const config: NextConfig = {
       ...(fixture.length ? [{ source: FIXTURE_PATH, headers: fixture }] : []),
     ];
   },
-  allowedDevOrigins: ['127.0.0.1', 'localhost'],
+  allowedDevOrigins: ['127.0.0.1', 'localhost', 'admin.localhost'],
   // `@changuito/mcp` is a workspace package of compiled ESM. It gets bundled
   // rather than marked external, because a symlinked workspace package that
   // Next treats as external is not traced into the lambda at all and fails at

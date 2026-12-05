@@ -67,6 +67,8 @@ export default defineConfig({
             NEXT_PUBLIC_E2E_CHECKOUT: '1',
             NEXT_PUBLIC_TURNSTILE_SITE_KEY: turnstileSiteKey,
             TURNSTILE_SECRET_KEY: turnstileSecret,
+            // Fixture for the operator-console spec. Not a deployment secret.
+            ADMIN_SESSION_SECRET: 'e2e-admin-session',
           },
         },
       }
@@ -89,7 +91,7 @@ export default defineConfig({
     },
     {
       name: 'checkout',
-      testMatch: /app-frame-checkout\.spec\.ts|checkout-mode-screens\.spec\.ts/,
+      testMatch: /app-frame-checkout\.spec\.ts|checkout-mode-screens\.spec\.ts|operator-console\.spec\.ts/,
       use: {
         ...devices['Desktop Chrome'],
         baseURL: checkoutBaseURL,

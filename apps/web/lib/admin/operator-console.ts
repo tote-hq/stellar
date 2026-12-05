@@ -1,0 +1,127 @@
+/**
+ * What the operator console may show.
+ *
+ * A challenge on the wire keeps id, kind, audience, deadline and label.
+ * The field the worker fills, the code, and the viewer ticket never leave
+ * this process (R1). Caps are read here and written with the CLI.
+ */
+import type { CheckoutCaps } from '../config.ts';
+import { spendDay, type PoolAccount } from '../checkout/operator-pool.ts';
+
+const OPERATOR_KINDS = ['otp', 'bank_push', 'captcha', 'card', 'unknown'] as const;
+
+export type OperatorChallengeKind = (typeof OPERATOR_KINDS)[number];
+
+export interface OperatorChallengeItem {
+  id: string;
+  kind: OperatorChallengeKind;
+  audience: 'operator';
+  expires_at: number;
+  label: string;
+  orderId: string;
+  accountId: string;
+  chain: 'dia' | 'coto';
+}
+
+export interface AccountPanelRow {
+  id: string;
+  chain: 'dia' | 'coto';
+  status: PoolAccount['status'];
+  currentOrder: string | null;
+}
+
+export interface ChainCaps {
+  spentCentavos: number;
+  perOrderCentavos: number;
+  dailyCentavos: number;
+}
+
+export interface CapsPanel {
+  dia: ChainCaps;
+  coto: ChainCaps;
+}
+
+/**
+ * Notification body for `needs_human`. Names the kind and never a value
+ * from the store page. Kinds the check constraint does not have stay
+ * `needs_human`; only the sentence changes.
+ */
+export function needsHumanBody(kind: string | undefined): string {
+  if (kind === 'otp') return 'El pago pide un código SMS.';
+  if (kind === 'bank_push') return 'El pago espera la aprobación del banco.';
+  if (kind === 'captcha') return 'El pago pide un CAPTCHA.';
+  if (kind === 'card') return 'El pago pide la tarjeta.';
+  return 'El pago necesita a una persona.';
+}
+
+function isOperatorKind(kind: string): kind is OperatorChallengeKind {
+  return (OPERATOR_KINDS as readonly string[]).includes(kind);
+}
+
+/** Operator challenges only. A shopper `question` is not a console card (R4). */
+export function publicOperatorChallenge(input: {
+  challenge: {
+    id?: string;
+    kind?: string;
+    audience?: string;
+    expires_at?: number;
+    label?: string;
+  };
+  orderId: string;
+  accountId: string;
+  chain: 'dia' | 'coto';
+}): OperatorChallengeItem | null {
+  const challenge = input.challenge;
+  if (challenge.audience !== 'operator') return null;
+  if (!challenge.kind || !isOperatorKind(challenge.kind) || !challenge.id) return null;
+  return {
+    id: challenge.id,
+    kind: challenge.kind,
+    audience: 'operator',
+    expires_at: typeof challenge.expires_at === 'number' ? challenge.expires_at : 0,
+    label: typeof challenge.label === 'string' ? challenge.label : '',
+    orderId: input.orderId,
+    accountId: input.accountId,
+    chain: input.chain,
+  };
+}
+
+export function sortChallenges(items: OperatorChallengeItem[]): OperatorChallengeItem[] {
+  return [...items].sort((a, b) => a.expires_at - b.expires_at);
+}
+
+/** Status and the order the account holds. No person, login or address. */
+export function accountsPanel(rows: readonly PoolAccount[]): AccountPanelRow[] {
+  return rows.map((row) => ({
+    id: row.id,
+    chain: row.chain,
+    status: row.status,
+    currentOrder: row.currentOrder,
+  }));
+}
+
+/** Today's spend from the account rows, and the caps from the checkout row. */
+export function capsPanel(
+  rows: readonly PoolAccount[],
+  caps: { dia: CheckoutCaps; coto: CheckoutCaps },
+  now = Date.now(),
+): CapsPanel {
+  const day = spendDay(now);
+  const spent = (chain: 'dia' | 'coto') =>
+    rows.reduce((sum, row) => {
+      if (row.chain !== chain || row.spentOn !== day) return sum;
+      return sum + row.spentCentavos;
+    }, 0);
+  return {
+    dia: {
+      spentCentavos: spent('dia'),
+      perOrderCentavos: caps.dia.per_order_centavos,
+      dailyCentavos: caps.dia.daily_centavos,
+    },
+    coto: {
+      spentCentavos: spent('coto'),
+      perOrderCentavos: caps.coto.per_order_centavos,
+      dailyCentavos: caps.coto.daily_centavos,
+    },
+  };
+}

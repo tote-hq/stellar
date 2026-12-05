@@ -52,6 +52,20 @@ function login(failed: boolean): AdminDecision {
   return { status: 401, body: loginDocument(failed), headers: LOGIN_HEADERS, handled: true };
 }
 
+/**
+ * Next dev rewrites `request.url` to the bind address, so a browser on
+ * admin.localhost still arrives here as localhost. The Host header is the
+ * one the browser sent. A public hostname already on the URL wins, so a
+ * shopper request cannot become the admin host by sending a header.
+ */
+function requestHostname(url: URL, headers: { get(name: string): string | null }): string {
+  const fromUrl = url.hostname.toLowerCase();
+  if (fromUrl !== 'localhost' && fromUrl !== '127.0.0.1') return fromUrl;
+  const header = headers.get('host') ?? headers.get('x-forwarded-host');
+  const name = header?.split(',')[0]?.trim().split(':')[0]?.toLowerCase();
+  return name || fromUrl;
+}
+
 export async function decideAdmin(req: {
   url: string;
   method: string;
@@ -59,7 +73,7 @@ export async function decideAdmin(req: {
   nodeEnv?: string;
 }): Promise<AdminDecision | null> {
   const url = new URL(req.url);
-  const kind = adminHostKind(url.hostname, req.nodeEnv ?? process.env.NODE_ENV);
+  const kind = adminHostKind(requestHostname(url, req.headers), req.nodeEnv ?? process.env.NODE_ENV);
   const path = url.pathname;
   if (kind === 'blocked-local') {
     return { status: 404, body: '', headers: { 'cache-control': 'private, no-store' }, handled: true };
@@ -94,10 +108,17 @@ export async function decideAdmin(req: {
   const order = path.match(/^\/orders\/([^/]+)$/);
   const desk = path === '/' || path === '/orders' || path === '/orders/';
   const usdc = path === '/usdc' || path === '/usdc/';
-  const document = (req.method === 'GET' || req.method === 'HEAD') && (desk || order || usdc);
+  const consolePage = path === '/console' || path === '/console/';
+  const document = (req.method === 'GET' || req.method === 'HEAD') && (desk || order || usdc || consolePage);
   if (document) {
     if (!session) return login(url.searchParams.get('login') === 'failed');
-    const rewrite = usdc ? '/admin-portal/usdc' : desk ? '/admin-portal' : `/admin-portal/orders/${order?.[1]}`;
+    const rewrite = consolePage
+      ? '/admin-portal/console'
+      : usdc
+        ? '/admin-portal/usdc'
+        : desk
+          ? '/admin-portal'
+          : `/admin-portal/orders/${order?.[1]}`;
     return { status: 200, rewrite, handled: true };
   }
 
