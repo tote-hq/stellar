@@ -140,8 +140,14 @@ export async function postCotoRealQuote(
     postalCode,
     coverage: 'shopper',
     fulfillment,
+    homeMinimumCentavos: row.coto.homeMinimumCentavos,
   });
-  if (!quoted.ok) return Response.json({ error: quoted.error }, { status: 400 });
+  if (!quoted.ok) {
+    return Response.json(
+      quoted.code ? { error: quoted.error, code: quoted.code } : { error: quoted.error },
+      { status: 400 },
+    );
+  }
   // Caps are the operator's spend, the ticket, not the USDC lock (ticket + fee).
   // Unset caps read 0, so an operator quote is refused until a person sets them.
   if (!orderFitsCaps('coto', quoted.quote.cotoTicketCentavos, {

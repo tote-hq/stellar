@@ -12,11 +12,9 @@ import {
   type FeeBasis,
 } from './compare-fee.ts';
 
-import { HOME_MINIMUM_CENTAVOS, HOME_MINIMUM_COPY } from './minimums.ts';
+import { COTO_FLOOR_WHEN_ABSENT, homeMinimumCopy } from './minimums.ts';
 
 export const COTO_REAL_KIND = 'coto_real_v1';
-
-export { HOME_MINIMUM_CENTAVOS, HOME_MINIMUM_COPY };
 /** Average shipping reserved on home delivery only. Not part of the fee gap. */
 export const HOME_PROVISION_CENTAVOS = 400_000;
 export const MISSING_CARD_COPY = 'Falta una tarjeta en la cuenta. Avisamos a quien opera el súper.';
@@ -82,6 +80,8 @@ export interface CotoRealQuote {
   feeBasis: FeeBasis;
   shippingProvisionCentavos: number;
   lockCentavos: number;
+  /** The goods floor this quote used. 0 means home delivery had no floor. */
+  homeMinimumCentavos: number;
 }
 
 /** Global switch plus the allowlist flag. An environment list is not an input. */
@@ -217,7 +217,13 @@ export function quoteFromPriced(args: {
   postalCode: string;
   coverage: 'ops' | 'table' | 'shopper';
   fulfillment: Fulfillment;
-}): { ok: true; quote: CotoRealQuote } | { ok: false; error: string } {
+  /**
+   * Goods floor for home delivery. Missing, or not a non-negative safe
+   * integer, uses the Coto default so a forgotten argument cannot open home
+   * delivery. 0 means there is no floor.
+   */
+  homeMinimumCentavos?: unknown;
+}): { ok: true; quote: CotoRealQuote } | { ok: false; error: string; code?: 'home_minimum' } {
   void args.clientTotalCentavos;
   if (args.lines.length === 0) return { ok: false, error: 'El changuito está vacío.' };
   const rows: ComparisonRow[] = [];
@@ -262,8 +268,9 @@ export function quoteFromPriced(args: {
   } catch {
     return { ok: false, error: 'No pudimos cotizar un producto de Coto.' };
   }
-  if (args.fulfillment === 'home' && ticket < HOME_MINIMUM_CENTAVOS) {
-    return { ok: false, error: HOME_MINIMUM_COPY };
+  const homeMinimumCentavos = resolveHomeFloor(args.homeMinimumCentavos);
+  if (args.fulfillment === 'home' && ticket < homeMinimumCentavos) {
+    return { ok: false, error: homeMinimumCopy(homeMinimumCentavos), code: 'home_minimum' };
   }
   const provision = shippingProvisionCentavos(args.fulfillment);
   const lock = ticket + totals.feeCentavos + provision;
@@ -284,8 +291,14 @@ export function quoteFromPriced(args: {
       feeBasis,
       shippingProvisionCentavos: provision,
       lockCentavos: lock,
+      homeMinimumCentavos,
     },
   };
+}
+
+function resolveHomeFloor(value: unknown): number {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value;
+  return COTO_FLOOR_WHEN_ABSENT;
 }
 
 export function refundRequired(reason: string): boolean {

@@ -17,7 +17,6 @@ import {
   deliveryBeforeShop,
   freezeAllowed,
   freezeCotoReal,
-  HOME_MINIMUM_COPY,
   HOME_PROVISION_CENTAVOS,
   mergeDiaPair,
   quoteBuyerError,
@@ -114,9 +113,12 @@ describe('coto real quote', () => {
       postalCode: '1425',
       coverage: 'shopper',
       fulfillment: 'home',
+      homeMinimumCentavos: 3_000_000,
     });
     assert.equal(home.ok, false);
-    if (!home.ok) assert.equal(home.error, HOME_MINIMUM_COPY);
+    if (!home.ok) {
+      assert.equal(home.error, 'El envío a domicilio arranca en $ 30.000. Podés sumar productos o retirar en una sucursal.');
+    }
     const over = quoteFromPriced({
       lines: [line({ quantity: 1, unitCentavos: 3_000_000 })],
       clientTotalCentavos: 1,
@@ -124,6 +126,7 @@ describe('coto real quote', () => {
       postalCode: '1425',
       coverage: 'shopper',
       fulfillment: 'home',
+      homeMinimumCentavos: 3_000_000,
     });
     assert.equal(over.ok, true);
     if (over.ok) {
@@ -366,6 +369,102 @@ describe('coto real quote', () => {
     const railAt = rail.indexOf('cotoPayGate(');
     assert.ok(railAt !== -1);
     assert.match(rail.slice(railAt, rail.indexOf('})', railAt)), /resumeOpen/);
+  });
+
+  it('HM-09 home uses the passed floor, and an equal ticket or pickup is not that error', () => {
+    const sentence = 'El envío a domicilio arranca en $ 30.000. Podés sumar productos o retirar en una sucursal.';
+    const below = quoteFromPriced({
+      lines: [line({ quantity: 1, unitCentavos: 2_999_999 })],
+      clientTotalCentavos: 1,
+      pairs: [],
+      postalCode: '1425',
+      coverage: 'shopper',
+      fulfillment: 'home',
+      homeMinimumCentavos: 3_000_000,
+    });
+    assert.equal(below.ok, false);
+    if (!below.ok) {
+      assert.equal(below.code, 'home_minimum');
+      assert.equal(below.error, sentence);
+    }
+    const equal = quoteFromPriced({
+      lines: [line({ quantity: 1, unitCentavos: 3_000_000 })],
+      clientTotalCentavos: 1,
+      pairs: [],
+      postalCode: '1425',
+      coverage: 'shopper',
+      fulfillment: 'home',
+      homeMinimumCentavos: 3_000_000,
+    });
+    assert.equal(equal.ok, true);
+    if (equal.ok) assert.equal(equal.quote.homeMinimumCentavos, 3_000_000);
+    const pickup = quoteFromPriced({
+      lines: [line({ quantity: 1, unitCentavos: 1 })],
+      clientTotalCentavos: 1,
+      pairs: [],
+      postalCode: '1425',
+      coverage: 'shopper',
+      fulfillment: 'pickup',
+      homeMinimumCentavos: 3_000_000,
+    });
+    assert.equal(pickup.ok, true);
+    if (pickup.ok) assert.equal(pickup.quote.fulfillment, 'pickup');
+    const forgotten = quoteFromPriced({
+      lines: [line({ quantity: 1, unitCentavos: 2_999_999 })],
+      clientTotalCentavos: 1,
+      pairs: [],
+      postalCode: '1425',
+      coverage: 'shopper',
+      fulfillment: 'home',
+    });
+    assert.equal(forgotten.ok, false);
+    if (!forgotten.ok) {
+      assert.equal(forgotten.code, 'home_minimum');
+      assert.equal(forgotten.error, sentence);
+    }
+  });
+
+  it('HM-10 a lower passed floor refuses 999_999 and allows 1_000_000', () => {
+    const below = quoteFromPriced({
+      lines: [line({ quantity: 1, unitCentavos: 999_999 })],
+      clientTotalCentavos: 1,
+      pairs: [],
+      postalCode: '1425',
+      coverage: 'shopper',
+      fulfillment: 'home',
+      homeMinimumCentavos: 1_000_000,
+    });
+    assert.equal(below.ok, false);
+    if (!below.ok) {
+      assert.equal(below.code, 'home_minimum');
+      assert.match(below.error, /\$ 10\.000/);
+    }
+    const at = quoteFromPriced({
+      lines: [line({ quantity: 1, unitCentavos: 1_000_000 })],
+      clientTotalCentavos: 1,
+      pairs: [],
+      postalCode: '1425',
+      coverage: 'shopper',
+      fulfillment: 'home',
+      homeMinimumCentavos: 1_000_000,
+    });
+    assert.equal(at.ok, true);
+    if (at.ok) assert.equal(at.quote.homeMinimumCentavos, 1_000_000);
+  });
+
+  it('HM-13 the lock uses the quoted floor and the alert shows the server error', () => {
+    const modal = readFileSync(join(import.meta.dirname, '../../components/CotoRealModal.tsx'), 'utf8');
+    const retired = ['HOME', 'MINIMUM', 'CENTAVOS'].join('_');
+    const retiredDia = ['DIA', retired].join('_');
+    assert.equal(modal.includes(retired), false);
+    assert.equal(modal.includes(retiredDia), false);
+    assert.match(
+      modal,
+      /\(quote\?\.cotoTicketCentavos \?\? 0\) < \(quote\?\.homeMinimumCentavos \?\? 3_000_000\)/,
+    );
+    assert.match(modal, /errorCode === 'home_minimum'/);
+    assert.match(modal, /data-testid="checkout-home-minimum"[\s\S]{0,80}\{error\}/);
+    assert.match(modal, /setErrorCode\(typeof body\.code === 'string' \? body\.code : null\)/);
   });
 
   it('filters the job prompt and the pending prompt before openPrompt', () => {
