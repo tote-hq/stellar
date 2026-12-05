@@ -584,3 +584,33 @@ export async function hydrateReported(ids: readonly string[]): Promise<void> {
 export function reportedSnapshot(): string[] {
   return [...state().reported];
 }
+
+/** Every account row. Credentials are not on the row (R10). */
+export async function listOperatorAccounts(): Promise<PoolAccount[]> {
+  const sql = accountSql();
+  if (sql) {
+    const rows = await sql`
+      select id, chain, status, current_order, paused_reason, locked_at, spent_on, spent_centavos
+        from operator_account
+       order by id`;
+    return rows.map((raw) => mapRow(raw as Record<string, unknown>));
+  }
+  return [...state().accounts.values()]
+    .map((row) => ({ ...row }))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+/** Orders waiting for an account, oldest first within each chain. */
+export async function listOperatorQueue(): Promise<{ chain: OperatorChain; orderId: string; position: number }[]> {
+  await loadQueue();
+  const out: { chain: OperatorChain; orderId: string; position: number }[] = [];
+  for (const chain of ['coto', 'dia'] as const) {
+    const rows = sorted(chain);
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row) continue;
+      out.push({ chain, orderId: row.orderId, position: i + 1 });
+    }
+  }
+  return out;
+}
