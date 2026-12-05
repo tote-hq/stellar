@@ -1,0 +1,474 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { after, beforeEach, describe, it, mock } from 'node:test';
+
+import { Keypair } from '@stellar/stellar-sdk';
+
+delete process.env.DATABASE_URL;
+delete process.env.SANDBOX_URL;
+process.env.ARS_PER_USD = '1000';
+
+mock.module('@changuito/mcp/compare', {
+  namedExports: {
+    cotoPricer() {
+      return { async getProduct() { return null; } };
+    },
+    async priceCotoCart(cartId: string, lines: { id: string; quantity: number }[]) {
+      return {
+        retailer: 'coto',
+        cartId,
+        messages: [],
+        total: { centavos: 247400, display: '$2474,00' },
+        lines: lines.map((line, index) => ({
+          index,
+          skuId: line.id,
+          name: 'Leche',
+          quantity: line.quantity,
+          sellerId: 'coto',
+          unitPrice: { centavos: 247400, display: '$2474,00' },
+          lineTotal: { centavos: 247400 * line.quantity, display: '$2474,00' },
+          available: true,
+        })),
+      };
+    },
+  },
+});
+
+import type { CheckoutRecord } from '../checkout/store.ts';
+import type { PoolAccount } from '../checkout/operator-pool.ts';
+
+const {
+  __resetOperatorPoolForTests,
+  __seedOperatorAccountForTests,
+  acquire,
+  queuePosition,
+  readAccount,
+  spendDay,
+} = await import('../checkout/operator-pool.ts');
+const { __setConfigForTests } = await import('../config.ts');
+const { __setCotoAdmitForTests } = await import('../checkout/coto-admit.ts');
+const { postCotoRealQuote, __setCotoRealTurnReaderForTests } = await import('../checkout/coto-real-http.ts');
+const {
+  __setCotoRealStartForTests,
+  advanceQueuedOperator,
+  applyOperatorRelease,
+} = await import('../checkout/coto-real-start.ts');
+const { checkoutStore } = await import('../checkout/store.ts');
+
+const ADDRESS = 'GBUYERBUYERBUYERBUYERBUYERBUYERBUYERBUYERBUYERBUYER';
+const SID = '00000000-0000-4000-8000-0000000000bb';
+const originalWarn = console.warn;
+
+function account(over: Partial<PoolAccount> & Pick<PoolAccount, 'id' | 'status'>): PoolAccount {
+  return {
+    chain: 'coto',
+    currentOrder: null,
+    pausedReason: null,
+    lockedAt: null,
+    spentOn: null,
+    spentCentavos: 0,
+    ...over,
+  };
+}
+
+function record(over: Partial<CheckoutRecord> & Pick<CheckoutRecord, 'orderId'>): CheckoutRecord {
+  return {
+    buyer: ADDRESS,
+    amount: '1',
+    amountCents: 1,
+    basketHash: 'bb'.repeat(32),
+    arsPerUsd: 1000,
+    totalDisplay: '1',
+    retailer: 'coto',
+    lines: [{ name: 'Leche', skuId: 'coto-real', quantity: 1, lineTotal: '247400' }],
+    handoffUrl: null,
+    createdAt: Date.now(),
+    checkoutKind: 'coto_real_v1',
+    fulfillment: 'pickup',
+    city: 'CABA',
+    fulfillmentMode: { mode: 'operator' },
+    mode: 'live',
+    ...over,
+  };
+}
+
+const cart = {
+  retailer: 'coto' as const,
+  cartId: 'coto-real-1',
+  messages: [],
+  total: { centavos: 247400, display: '$2474,00' },
+  lines: [
+    {
+      index: 0,
+      skuId: 'coto-real',
+      name: 'Leche',
+      quantity: 1,
+      sellerId: 'coto',
+      unitPrice: { centavos: 247400, display: '$2474,00' },
+      lineTotal: { centavos: 247400, display: '$2474,00' },
+      available: true,
+    },
+  ],
+};
+
+function openEscrow(buyer: string) {
+  return {
+    buyer,
+    status: 'open',
+    amount: 1n,
+    basketHash: 'bb'.repeat(32),
+  };
+}
+
+beforeEach(() => {
+  __resetOperatorPoolForTests();
+  __setConfigForTests(null);
+  __setCotoAdmitForTests({ flags: null });
+  __setCotoRealStartForTests(null);
+  __setCotoRealTurnReaderForTests(null);
+  delete process.env.DATABASE_URL;
+  delete process.env.SANDBOX_URL;
+  console.warn = originalWarn;
+});
+
+after(() => {
+  console.warn = originalWarn;
+  __resetOperatorPoolForTests();
+  __setConfigForTests(null);
+  __setCotoAdmitForTests({ flags: null });
+  __setCotoRealStartForTests(null);
+  __setCotoRealTurnReaderForTests(null);
+});
+
+describe('operator pool', { concurrency: 1 }, () => {
+  it('OP-03 does not take a paused or off account', async () => {
+    __seedOperatorAccountForTests(account({ id: 'coto-1', status: 'paused', pausedReason: 'captcha' }));
+    __seedOperatorAccountForTests(account({ id: 'coto-2', status: 'off' }));
+    const result = await acquire('coto', 'order-op-03', {
+      reportedIds: ['coto-1', 'coto-2'],
+      deadlineMs: Date.now() + 3_600_000,
+    });
+    assert.equal(result.kind === 'acquired', false);
+    const paused = await readAccount('coto-1');
+    const off = await readAccount('coto-2');
+    assert.equal(paused?.status, 'paused');
+    assert.equal(paused?.currentOrder, null);
+    assert.equal(off?.status, 'off');
+    assert.equal(off?.currentOrder, null);
+  });
+
+  it('OP-04 adds the charged total on the same day and resets it on the next', async () => {
+    const now = Date.parse('2026-06-15T15:00:00Z');
+    const day = spendDay(now);
+    const order = 'order-op-04';
+    __seedOperatorAccountForTests(account({
+      id: 'coto-1',
+      status: 'busy',
+      currentOrder: order,
+      lockedAt: now,
+      spentOn: day,
+      spentCentavos: 100,
+    }));
+    const { release } = await import('../checkout/operator-pool.ts');
+    await release('coto-1', order, 'placed', 50, { now, reportedIds: ['coto-1'] });
+    const sameDay = await readAccount('coto-1');
+    assert.equal(sameDay?.status, 'free');
+    assert.equal(sameDay?.currentOrder, null);
+    assert.equal(sameDay?.spentCentavos, 150);
+
+    const next = 'order-op-04-next';
+    __seedOperatorAccountForTests(account({
+      id: 'coto-1',
+      status: 'busy',
+      currentOrder: next,
+      lockedAt: now,
+      spentOn: '1999-01-01',
+      spentCentavos: 150,
+    }));
+    await release('coto-1', next, 'placed', 20, { now, reportedIds: ['coto-1'] });
+    const reset = await readAccount('coto-1');
+    assert.equal(reset?.status, 'free');
+    assert.equal(reset?.spentOn, day);
+    assert.equal(reset?.spentCentavos, 20);
+  });
+
+  it('OP-05 gives the freed account to the oldest queued order', async () => {
+    const holder = 'order-holder';
+    const first = 'order-first';
+    const second = 'order-second';
+    const third = 'order-third';
+    __seedOperatorAccountForTests(account({
+      id: 'coto-1',
+      status: 'busy',
+      currentOrder: holder,
+      lockedAt: Date.now(),
+    }));
+    const deadlineMs = Date.now() + 3_600_000;
+    assert.equal((await acquire('coto', first, { reportedIds: ['coto-1'], deadlineMs })).kind, 'queued');
+    assert.equal((await acquire('coto', second, { reportedIds: ['coto-1'], deadlineMs })).kind, 'queued');
+    assert.equal((await acquire('coto', third, { reportedIds: ['coto-1'], deadlineMs })).kind, 'queued');
+    const { release } = await import('../checkout/operator-pool.ts');
+    await release('coto-1', holder, 'declined', 0, { reportedIds: ['coto-1'], dailyCentavos: 1_000_000_000 });
+    const row = await readAccount('coto-1');
+    assert.equal(row?.status, 'busy');
+    assert.equal(row?.currentOrder, first);
+    assert.equal(await queuePosition('coto', second), 1);
+    assert.equal(await queuePosition('coto', third), 2);
+  });
+
+  it('OP-06 refuses a ticket above the per-order cap and does not open a checkout', async () => {
+    __seedOperatorAccountForTests(account({ id: 'coto-1', status: 'free' }));
+    __setConfigForTests({
+      checkout: {
+        coto: { mode: 'operator' },
+        caps: { coto: { per_order_centavos: 100, daily_centavos: 100_000_000 } },
+      },
+    });
+    __setCotoAdmitForTests({ flags: async () => true });
+    __setCotoRealTurnReaderForTests(async () => undefined);
+    const before = (await checkoutStore().listByBuyer(ADDRESS)).length;
+    const warnings: string[] = [];
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map((part) => String(part)).join(' '));
+    };
+    const res = await postCotoRealQuote(ADDRESS, cart, {
+      sessionId: SID,
+      postalCode: '1425',
+      city: 'CABA',
+      fulfillment: 'pickup',
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.equal(body.error, 'Ese súper no se puede pagar desde acá.');
+    assert.equal((await checkoutStore().listByBuyer(ADDRESS)).length, before);
+    const row = await readAccount('coto-1');
+    assert.equal(row?.status, 'free');
+    assert.equal(row?.currentOrder, null);
+    assert.equal(warnings.some((line) => line.includes('[checkout] fulfillment') && line.includes('cap')), true);
+  });
+
+  it('OP-07 refuses when today plus this order would pass the daily cap', async () => {
+    const now = Date.now();
+    __seedOperatorAccountForTests(account({
+      id: 'coto-1',
+      status: 'free',
+      spentOn: spendDay(now),
+      spentCentavos: 200_000,
+    }));
+    __setConfigForTests({
+      checkout: {
+        coto: { mode: 'operator' },
+        caps: { coto: { per_order_centavos: 1_000_000, daily_centavos: 400_000 } },
+      },
+    });
+    __setCotoAdmitForTests({ flags: async () => true });
+    __setCotoRealTurnReaderForTests(async () => undefined);
+    const before = (await checkoutStore().listByBuyer(ADDRESS)).length;
+    const res = await postCotoRealQuote(ADDRESS, cart, {
+      sessionId: SID,
+      postalCode: '1425',
+      city: 'CABA',
+      fulfillment: 'pickup',
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.equal(body.error, 'Ese súper no se puede pagar desde acá.');
+    assert.equal((await checkoutStore().listByBuyer(ADDRESS)).length, before);
+    const row = await readAccount('coto-1');
+    assert.equal(row?.status, 'free');
+    assert.equal(row?.spentCentavos, 200_000);
+    assert.equal(row?.currentOrder, null);
+  });
+
+  it('OP-08 refunds the queue when the chain is off and leaves the in-flight purchase', async () => {
+    const inflight = '11'.repeat(32);
+    const waiting = '22'.repeat(32);
+    __seedOperatorAccountForTests(account({
+      id: 'coto-1',
+      status: 'busy',
+      currentOrder: inflight,
+      lockedAt: Date.now(),
+    }));
+    const queued = await acquire('coto', waiting, {
+      reportedIds: ['coto-1'],
+      deadlineMs: Date.now() + 2 * 3_600_000,
+    });
+    assert.equal(queued.kind, 'queued');
+    await checkoutStore().set(record({
+      orderId: inflight,
+      jobId: 'job-inflight',
+      operatorAccountId: 'coto-1',
+    }));
+    await checkoutStore().set(record({
+      orderId: waiting,
+      operatorQueuedAt: Date.now(),
+      operatorDeadlineMs: Date.now() + 2 * 3_600_000,
+    }));
+    const refunds: string[] = [];
+    const started: string[] = [];
+    __setCotoRealStartForTests({
+      readOrder: async (orderId) => openEscrow(ADDRESS).buyer ? { ...openEscrow(ADDRESS), orderId } as never : null,
+      refund: async (orderId) => {
+        refunds.push(orderId);
+        return 'sig';
+      },
+      starter: async (orderId) => {
+        started.push(orderId);
+        return 'job-should-not-start';
+      },
+    });
+    __setConfigForTests({ checkout: { coto: { mode: 'off' } } });
+    const waitingRec = await checkoutStore().get(waiting);
+    assert.ok(waitingRec);
+    const res = await advanceQueuedOperator(waitingRec);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.stage, 'refunded');
+    assert.deepEqual(refunds, [waiting]);
+    assert.deepEqual(started, []);
+    const held = await readAccount('coto-1');
+    assert.equal(held?.status, 'busy');
+    assert.equal(held?.currentOrder, inflight);
+    const inflightRec = await checkoutStore().get(inflight);
+    assert.equal(inflightRec?.jobId, 'job-inflight');
+    assert.equal(inflightRec?.outcome, undefined);
+
+    const quote = await postCotoRealQuote(ADDRESS, cart, {
+      postalCode: '1425',
+      city: 'CABA',
+      fulfillment: 'pickup',
+    });
+    assert.equal(quote.status, 400);
+  });
+
+  it('OP-09 keeps credentials out of the account table', () => {
+    const sql = readFileSync(new URL('../../../../supabase/migrations/0015_operator_account.sql', import.meta.url), 'utf8');
+    const table = sql.slice(sql.indexOf('create table operator_account'), sql.indexOf(');'));
+    const columns = [...table.matchAll(/^\s*([a-z_]+)\s+/gm)].map((match) => match[1]);
+    assert.ok(columns.includes('id'));
+    assert.ok(columns.includes('status'));
+    for (const forbidden of ['user', 'password', 'card', 'address']) {
+      assert.equal(columns.includes(forbidden), false, forbidden);
+    }
+  });
+
+  it('OP-10 tells the shopper a queue position and not which account', async () => {
+    const buyer = Keypair.random().publicKey();
+    const orderId = 'd4'.repeat(32);
+    process.env.CHG_SESSION_SECRET = 'session-test-secret';
+    __seedOperatorAccountForTests(account({
+      id: 'coto-1',
+      status: 'busy',
+      currentOrder: 'ee'.repeat(32),
+      lockedAt: Date.now(),
+    }));
+    __setConfigForTests({
+      checkout: {
+        coto: { mode: 'operator' },
+        caps: { coto: { per_order_centavos: 100_000_000, daily_centavos: 100_000_000 } },
+      },
+    });
+    const started: string[] = [];
+    __setCotoRealStartForTests({
+      starter: async (id) => {
+        started.push(id);
+        return 'job-should-not-start';
+      },
+    });
+    await checkoutStore().set(record({
+      orderId,
+      buyer,
+      operatorQueuedAt: Date.now(),
+      operatorDeadlineMs: Date.now() + 2 * 3_600_000,
+      operatorAccountId: 'coto-1',
+    }));
+    const { mintUserToken, USER_COOKIE } = await import('../login-gate.ts');
+    const cookie = `${USER_COOKIE}=${encodeURIComponent(await mintUserToken(buyer, 'session-test-secret'))}`;
+    const { GET } = await import('../../app/api/checkout/status/route.ts');
+    const res = await GET(new Request(`https://app.changuito.me/api/checkout/status?orderId=${orderId}`, {
+      headers: { cookie },
+    }));
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.queuePosition, 1);
+    assert.equal(body.stage, 'shopping');
+    const text = JSON.stringify(body);
+    assert.equal(text.includes('coto-1'), false);
+    assert.equal(text.includes('accountId'), false);
+    assert.deepEqual(started, []);
+  });
+
+  it('OP-12 leaves an unreported account free', async () => {
+    __seedOperatorAccountForTests(account({ id: 'coto-2', status: 'free' }), { reported: false });
+    __seedOperatorAccountForTests(account({
+      id: 'coto-1',
+      status: 'busy',
+      currentOrder: 'order-held',
+      lockedAt: Date.now(),
+    }));
+    const result = await acquire('coto', 'order-op-12', {
+      reportedIds: ['coto-1'],
+      deadlineMs: Date.now() + 3_600_000,
+    });
+    assert.equal(result.kind, 'queued');
+    const hidden = await readAccount('coto-2');
+    assert.equal(hidden?.status, 'free');
+    assert.equal(hidden?.currentOrder, null);
+  });
+
+  it('OP-13 refunds a queued order that no longer has half an hour', async () => {
+    const now = Date.now();
+    const holder = 'order-op-13-holder';
+    const waiting = '33'.repeat(32);
+    const deadlineMs = now + 39 * 60 * 1000;
+    __seedOperatorAccountForTests(account({
+      id: 'coto-1',
+      status: 'busy',
+      currentOrder: holder,
+      lockedAt: now,
+    }));
+    const queued = await acquire('coto', waiting, {
+      reportedIds: ['coto-1'],
+      now,
+      deadlineMs,
+    });
+    assert.equal(queued.kind, 'queued');
+    await checkoutStore().set(record({
+      orderId: waiting,
+      operatorQueuedAt: now,
+      operatorDeadlineMs: deadlineMs,
+    }));
+    const refunds: string[] = [];
+    const started: string[] = [];
+    __setCotoRealStartForTests({
+      readOrder: async () => openEscrow(ADDRESS),
+      refund: async (orderId) => {
+        refunds.push(orderId);
+        return 'sig';
+      },
+      starter: async (orderId) => {
+        started.push(orderId);
+        return 'job-should-not-start';
+      },
+    });
+    __setConfigForTests({
+      checkout: {
+        coto: { mode: 'operator' },
+        caps: { coto: { per_order_centavos: 100_000_000, daily_centavos: 100_000_000 } },
+      },
+    });
+    await applyOperatorRelease('coto-1', holder, 'declined', 0, {
+      now,
+      reportedIds: ['coto-1'],
+      dailyCentavos: 100_000_000,
+    });
+    const row = await readAccount('coto-1');
+    assert.equal(row?.status, 'free');
+    assert.equal(row?.currentOrder, null);
+    assert.deepEqual(refunds, [waiting]);
+    assert.deepEqual(started, []);
+    const stored = await checkoutStore().get(waiting);
+    assert.equal(stored?.outcome, 'refunded');
+    assert.equal(stored?.jobId, undefined);
+  });
+});

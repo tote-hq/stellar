@@ -598,21 +598,67 @@ async def run_coto_real(job, driver, *, now_ms: Now, sleep: Sleep, log: Log,
     return emit(_fail("payment", "payment_failed", phases))
 
 
+def canonical_account_id(raw) -> str:
+    """coto-1 is today's COTO_OPS login. Any other id is OPERATOR_<ID>_*."""
+    text = str(raw or "").strip().lower()
+    return text or "coto-1"
+
+
+def credentials_for(account_id, env=None) -> tuple[str, str, str]:
+    """Return (account id, user, password). The user is never logged."""
+    env = os.environ if env is None else env
+    aid = canonical_account_id(account_id)
+    if aid == "coto-1":
+        return aid, env.get("COTO_OPS_USER") or "", env.get("COTO_OPS_PASSWORD") or ""
+    token = aid.upper().replace("-", "_")
+    return aid, env.get(f"OPERATOR_{token}_USER") or "", env.get(f"OPERATOR_{token}_PASSWORD") or ""
+
+
+def _credential_gate(account_id: str, kind: str) -> str:
+    if account_id == "coto-1":
+        return "COTO_OPS_USER" if kind == "user" else "COTO_OPS_PASSWORD"
+    token = account_id.upper().replace("-", "_")
+    return f"OPERATOR_{token}_USER" if kind == "user" else f"OPERATOR_{token}_PASSWORD"
+
+
+def reported_account_ids(env=None) -> list[str]:
+    """Ids that have both a user and a password set. Values are not returned."""
+    env = os.environ if env is None else env
+    ids: list[str] = []
+    if (env.get("COTO_OPS_USER") or "").strip() and (env.get("COTO_OPS_PASSWORD") or "").strip():
+        ids.append("coto-1")
+    found: list[str] = []
+    for key, value in env.items():
+        if not key.startswith("OPERATOR_") or not key.endswith("_USER"):
+            continue
+        token = key[len("OPERATOR_") : -len("_USER")]
+        if not token or not re.fullmatch(r"[A-Z0-9_]+", token):
+            continue
+        secret = (env.get(f"OPERATOR_{token}_PASSWORD") or "").strip()
+        if str(value or "").strip() and secret:
+            found.append(token.lower().replace("_", "-"))
+    for item in sorted(found):
+        if item not in ids:
+            ids.append(item)
+    return ids
+
+
 async def coto_real_worker(job: dict) -> None:
     """Railway entry. Live browser only when COTO_REAL_LIVE=1. Otherwise the lock is refunded."""
     env = os.environ
+    account_id, user, password = credentials_for(job.get("account_id"), env)
+    # The id is safe to log. The login value is not.
+    print(f"coto-pay account={account_id}", flush=True)
     try:
         blocked = False
         if env.get("COTO_REAL_LIVE") != "1":
             print("coto-pay gate=COTO_REAL_LIVE", flush=True)
             blocked = True
-        user = env.get("COTO_OPS_USER") or ""
-        password = env.get("COTO_OPS_PASSWORD") or ""
         if not user:
-            print("coto-pay gate=COTO_OPS_USER", flush=True)
+            print(f"coto-pay gate={_credential_gate(account_id, 'user')}", flush=True)
             blocked = True
         if not password:
-            print("coto-pay gate=COTO_OPS_PASSWORD", flush=True)
+            print(f"coto-pay gate={_credential_gate(account_id, 'password')}", flush=True)
             blocked = True
         if blocked:
             job.update(**_fail("login", "ops_unavailable", []))

@@ -142,6 +142,8 @@ class JobIn(BaseModel):
     buyer: str | None = Field(default=None, pattern=r'^[1-9A-HJ-NP-Za-km-z]{32,44}$')
     escrow_deadline: int | None = None
     flow: Literal['viewer', 'guided', 'headless'] = 'viewer'
+    account_id: str | None = Field(default=None, max_length=40)
+    cap_remaining_centavos: int | None = Field(default=None, ge=0)
 
 
 _FIELD_CODE = {
@@ -239,6 +241,14 @@ async def rejected_job(_request: Request, exc: RequestValidationError) -> JSONRe
     return JSONResponse(status_code=422, content={"detail": code})
 
 
+@app.get("/accounts", dependencies=[Depends(auth)])
+async def accounts() -> dict:
+    """Account ids this worker can log in as. Never a login or a secret."""
+    from coto_real import reported_account_ids
+
+    return {"ids": reported_account_ids()}
+
+
 @app.get("/health")
 async def health() -> dict:
     return {"ok": True, "busy": busy, "queued": queue.qsize(),
@@ -264,6 +274,11 @@ async def create(body: JobIn) -> dict:
             "city": city,
             "delivery": body.delivery.model_dump() if body.delivery else None,
         }
+        account_id = (body.account_id or "").strip().lower()
+        if account_id and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", account_id):
+            jobs[job_id]["account_id"] = account_id
+        if body.cap_remaining_centavos is not None:
+            jobs[job_id]["cap_remaining_centavos"] = body.cap_remaining_centavos
         await queue.put(job_id)
         return {"job_id": job_id}
     if body.shopper is None:

@@ -1,0 +1,115 @@
+/**
+ * OP-01 and OP-02 need a real Postgres so two claims can run at once.
+ * Not part of `npm test`: the unit glob is lib/test/*.test.ts.
+ *
+ * Run from apps/web:
+ *   node --experimental-strip-types --test lib/test/operator-pool.integration.ts
+ */
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { after, before, describe, it } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+
+import postgres from 'postgres';
+
+import {
+  __resetOperatorPoolForTests,
+  __useSqlPoolForTests,
+  acquire,
+} from '../checkout/operator-pool.ts';
+
+delete process.env.DATABASE_URL;
+
+const PORT = 55432;
+const NAME = `chg-op-pool-${process.pid}`;
+const DB = `postgres://postgres:op@127.0.0.1:${PORT}/op`;
+
+function docker(args: string[]): { status: number | null; stderr: string } {
+  const result = spawnSync('docker', args, { encoding: 'utf8' });
+  return { status: result.status, stderr: result.stderr ?? '' };
+}
+
+describe('operator pool against Postgres', () => {
+  let sql: ReturnType<typeof postgres>;
+
+  before(async () => {
+    docker(['rm', '-f', NAME]);
+    const started = docker([
+      'run', '-d', '--rm', '--name', NAME,
+      '-e', 'POSTGRES_PASSWORD=op',
+      '-e', 'POSTGRES_DB=op',
+      '-p', `${PORT}:5432`,
+      'postgres:16-alpine',
+    ]);
+    if (started.status !== 0) throw new Error(started.stderr || 'docker run failed');
+    let ready = false;
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const probe = docker(['exec', NAME, 'pg_isready', '-U', 'postgres', '-d', 'op']);
+      if (probe.status === 0) {
+        ready = true;
+        break;
+      }
+      await delay(500);
+    }
+    if (!ready) throw new Error('postgres did not become ready');
+    const admin = postgres(DB, { max: 1, prepare: false });
+    await admin.unsafe('drop schema if exists op188 cascade');
+    await admin.unsafe('create schema op188');
+    await admin.end();
+    sql = postgres(DB, { max: 4, prepare: false, connection: { search_path: 'op188' } });
+    const migration = readFileSync(new URL('../../../../supabase/migrations/0015_operator_account.sql', import.meta.url), 'utf8');
+    for (const statement of migration.split(';').map((part) => part.trim()).filter(Boolean)) {
+      await sql.unsafe(statement);
+    }
+    __useSqlPoolForTests(sql);
+  });
+
+  after(async () => {
+    __resetOperatorPoolForTests();
+    if (sql) await sql.end({ timeout: 5 });
+    docker(['rm', '-f', NAME]);
+  });
+
+  async function reset(rows: string[]): Promise<void> {
+    __resetOperatorPoolForTests();
+    __useSqlPoolForTests(sql);
+    await sql.unsafe('delete from operator_account');
+    for (const id of rows) {
+      await sql`insert into operator_account (id, chain, status) values (${id}, 'coto', 'free')`;
+    }
+  }
+
+  it('OP-01 gives two simultaneous claims two different accounts', async () => {
+    await reset(['coto-a', 'coto-b']);
+    const reportedIds = ['coto-a', 'coto-b'];
+    const deadlineMs = Date.now() + 3_600_000;
+    const [left, right] = await Promise.all([
+      acquire('coto', 'order-left', { reportedIds, deadlineMs, dailyCentavos: 1_000_000_000 }),
+      acquire('coto', 'order-right', { reportedIds, deadlineMs, dailyCentavos: 1_000_000_000 }),
+    ]);
+    assert.equal(left.kind, 'acquired');
+    assert.equal(right.kind, 'acquired');
+    if (left.kind !== 'acquired' || right.kind !== 'acquired') return;
+    assert.notEqual(left.accountId, right.accountId);
+    const busy = await sql`select id, current_order from operator_account where status = 'busy' order by id`;
+    assert.equal(busy.length, 2);
+  });
+
+  it('OP-02 queues the second claim when only one account is free', async () => {
+    await reset(['coto-a']);
+    const reportedIds = ['coto-a'];
+    const deadlineMs = Date.now() + 3_600_000;
+    const [left, right] = await Promise.all([
+      acquire('coto', 'order-one', { reportedIds, deadlineMs, dailyCentavos: 1_000_000_000 }),
+      acquire('coto', 'order-two', { reportedIds, deadlineMs, dailyCentavos: 1_000_000_000 }),
+    ]);
+    const kinds = [left.kind, right.kind].sort();
+    assert.deepEqual(kinds, ['acquired', 'queued']);
+    const queued = left.kind === 'queued' ? left : right;
+    assert.equal(queued.kind, 'queued');
+    if (queued.kind === 'queued') assert.equal(queued.position, 1);
+    const busy = await sql`select count(*)::int as n from operator_account where status = 'busy'`;
+    assert.equal(Number(busy[0]?.n), 1);
+  });
+});

@@ -65,6 +65,17 @@ export interface CheckoutRecord {
     reason?: 'manual_unavailable' | 'no_operator_account' | 'not_configured' | 'not_implemented' | 'bad_config';
   };
   /**
+   * Set while an operator order waits for an account. Cleared when the job
+   * starts. The shopper status carries the position, never this timestamp.
+   */
+  operatorQueuedAt?: number;
+  /** Escrow deadline in ms, kept so a later poll uses the same margin. */
+  operatorDeadlineMs?: number;
+  /** Server-side lock. Never copied onto a shopper response. */
+  operatorAccountId?: string;
+  /** Daily room left on the account that was claimed, for the worker's pay check. */
+  operatorCapRemaining?: number;
+  /**
    * Present when the shopper compared this Día basket. `amount` / `amountCents`
    * include the fee (may be 0). Absent on every other checkout, including the 0.10 preparation fee.
    */

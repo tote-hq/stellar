@@ -30,6 +30,8 @@ import { COTO_REAL_WAIT, cotoRealOutcome, cotoShopperBody, shopperCopy, shopperP
 import { readOrder, refundOrder, settleOrder } from '../../../../lib/checkout/escrow-server.ts';
 import { refundReason } from '../../../../lib/checkout/failure.ts';
 import { checkoutAlert, resolverFailureCode, resolverLogLine } from '../../../../lib/checkout/resolver-alert.ts';
+import { advanceQueuedOperator, applyOperatorRelease } from '../../../../lib/checkout/coto-real-start.ts';
+import { releaseAllowed } from '../../../../lib/checkout/operator-pool.ts';
 import { readJob } from '../../../../lib/checkout/sandbox.ts';
 import { checkoutStore, type CheckoutRecord } from '../../../../lib/checkout/store.ts';
 import type { StatusResponse } from '../../../../lib/checkout/types.ts';
@@ -112,15 +114,22 @@ export async function GET(req: Request): Promise<Response> {
   }
 
   if (rec.outcome) return reply(rec, rec.outcome === 'settled' ? 'done' : 'refunded');
+  if (!rec.jobId && cotoRealRecord(rec) && rec.operatorQueuedAt) {
+    return advanceQueuedOperator(rec);
+  }
   if (!rec.jobId) return reply(rec, 'quoted');
 
   let finished: 'settle' | 'refund' | null = null;
+  let operatorFinish: { outcome: string; charged: number } | null = null;
   let note: string | null = null;
   let prompt: ShopperPrompt | null = null;
   let leak: Record<string, unknown> | undefined;
   if (rec.jobId === 'none') {
     finished = 'refund';
-    if (cotoRealRecord(rec)) rec.error = rec.error ?? shopperCopy(null);
+    if (cotoRealRecord(rec)) {
+      rec.error = rec.error ?? shopperCopy(null);
+      if (rec.operatorAccountId) operatorFinish = { outcome: 'not_attempted', charged: 0 };
+    }
   } else {
     try {
       const job = await readJob(rec.jobId);
@@ -161,6 +170,16 @@ export async function GET(req: Request): Promise<Response> {
               console.error('[checkout/status] prompt', err instanceof Error ? err.name : 'insert');
             }
           }
+        }
+        const lost = job.error === 'job lost (sandbox restarted)';
+        const terminal = job.status === 'done' || job.status === 'failed';
+        if (rec.operatorAccountId && releaseAllowed({ jobTerminal: terminal, jobKnown: !lost }) && decision !== 'wait') {
+          const payment = job.result?.payment;
+          const paymentText = String(payment ?? '');
+          operatorFinish = {
+            outcome: paymentText === 'unknown' ? 'unknown' : decision === 'settle' ? 'placed' : (payment ?? 'not_attempted'),
+            charged: typeof job.result?.charged_total_centavos === 'number' ? job.result.charged_total_centavos : 0,
+          };
         }
         if (decision === 'settle') {
           finished = 'settle';
@@ -271,6 +290,9 @@ export async function GET(req: Request): Promise<Response> {
       rec.outcome = order.status === 'settled' ? 'settled' : 'refunded';
     }
     await store.set(rec);
+    if (operatorFinish && rec.operatorAccountId) {
+      await applyOperatorRelease(rec.operatorAccountId, rec.orderId, operatorFinish.outcome, operatorFinish.charged);
+    }
     return reply(rec, rec.outcome === 'settled' ? 'done' : 'refunded');
   } catch (err) {
     rec.closeFailures = (rec.closeFailures ?? 0) + 1;

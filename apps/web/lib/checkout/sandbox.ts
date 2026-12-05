@@ -78,6 +78,8 @@ export interface SandboxJob {
     code?: string | null;
     /** Product name of the line that could not be added. Shopper copy only; not a status field. */
     failed_line?: string;
+    /** Store total actually charged, in centavos. Absent until the worker reports it. */
+    charged_total_centavos?: number;
     items_added: number;
     cart?: {
       orderFormId?: string;
@@ -198,7 +200,13 @@ export interface CotoRealDelivery {
 export function cotoRealJobBody(
   orderId: string,
   items: SandboxItem[],
-  input: { fulfillment: 'home' | 'pickup'; city: string; delivery?: CotoRealDelivery },
+  input: {
+    fulfillment: 'home' | 'pickup';
+    city: string;
+    delivery?: CotoRealDelivery;
+    accountId?: string;
+    capRemainingCentavos?: number;
+  },
 ): {
   mode: 'coto_real';
   order_id: string;
@@ -206,6 +214,8 @@ export function cotoRealJobBody(
   city: string;
   items: { name: string; quantity: number; sku: string; url?: string }[];
   delivery?: CotoRealDelivery;
+  account_id?: string;
+  cap_remaining_centavos?: number;
 } {
   return {
     mode: 'coto_real',
@@ -222,13 +232,32 @@ export function cotoRealJobBody(
       return row;
     }),
     ...(input.delivery ? { delivery: input.delivery } : {}),
+    ...(input.accountId ? { account_id: input.accountId } : {}),
+    ...(input.capRemainingCentavos != null ? { cap_remaining_centavos: input.capRemainingCentavos } : {}),
   };
+}
+
+/** Ids the worker has credentials for. Empty when the worker cannot be asked. */
+export async function fetchOperatorAccountIds(env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+  if (!env.SANDBOX_URL) return [];
+  const { base, headers } = remote(env);
+  const res = await fetch(`${base}/accounts`, { headers, signal: AbortSignal.timeout(3000), cache: 'no-store' });
+  if (!res.ok) return [];
+  const body = (await res.json()) as { ids?: unknown };
+  if (!Array.isArray(body.ids)) return [];
+  return body.ids.filter((id): id is string => typeof id === 'string');
 }
 
 export async function startCotoRealJob(
   orderId: string,
   items: SandboxItem[],
-  input: { fulfillment: 'home' | 'pickup'; city: string; delivery?: CotoRealDelivery },
+  input: {
+    fulfillment: 'home' | 'pickup';
+    city: string;
+    delivery?: CotoRealDelivery;
+    accountId?: string;
+    capRemainingCentavos?: number;
+  },
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string> {
   if (!env.SANDBOX_URL) throw new Error('checkout is off: no SANDBOX_URL');

@@ -61,6 +61,12 @@ mock.module(new URL('../checkout/sandbox.ts', import.meta.url).href, {
       if (!job) throw new Error(`missing job ${id}`);
       return job;
     },
+    async fetchOperatorAccountIds() {
+      return [];
+    },
+    async startCotoRealJob() {
+      return 'job-mock';
+    },
   },
 });
 
