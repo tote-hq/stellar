@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 // @next/env is CommonJS: it has no named ESM exports, so it comes in whole.
 import nextEnv from '@next/env';
 import postgres from 'postgres';
+import { CHECKOUT_PATHS, derivedCheckout, mergeCheckoutField, validateCheckout } from './checkout-row.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 nextEnv.loadEnvConfig(join(ROOT, 'apps', 'web'), true, { info: () => {}, error: () => {} });
@@ -104,114 +105,6 @@ const OBJECT_KEYS = {
     };
   },
 };
-
-const DIA_MODES = new Set(['off', 'mock', 'dry_run', 'self', 'operator']);
-const COTO_MODES = new Set(['off', 'mock', 'operator']);
-const FLOWS = new Set(['viewer', 'guided', 'headless']);
-const CHECKOUT_PATHS = new Set([
-  'coto.mode',
-  'dia.mode',
-  'dia.flow',
-  'dia.home_minimum_centavos',
-  'coto.home_minimum_centavos',
-  'mock_fail',
-  'dual_demo',
-  'caps.coto.per_order_centavos',
-  'caps.coto.daily_centavos',
-  'caps.dia.per_order_centavos',
-  'caps.dia.daily_centavos',
-]);
-
-function isRecord(value) {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-/** Same rule as apps/web/lib/config.ts. 0 is a real floor (no goods minimum), so a bad value is refused rather than stored as 0. */
-function isHomeFloor(value) {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-}
-
-function validateCheckout(value) {
-  if (!isRecord(value)) return { ok: false, error: 'checkout must be a JSON object' };
-  if ('dia' in value) {
-    if (!isRecord(value.dia)) return { ok: false, error: 'checkout.dia must be an object' };
-    if ('mode' in value.dia && !DIA_MODES.has(value.dia.mode)) {
-      return { ok: false, error: 'dia.mode must be off, mock, dry_run, self or operator' };
-    }
-    if ('flow' in value.dia && !FLOWS.has(value.dia.flow)) {
-      return { ok: false, error: 'dia.flow must be viewer, guided or headless' };
-    }
-    if ('home_minimum_centavos' in value.dia && !isHomeFloor(value.dia.home_minimum_centavos)) {
-      return { ok: false, error: 'dia.home_minimum_centavos must be a non-negative integer' };
-    }
-  }
-  if ('coto' in value) {
-    if (!isRecord(value.coto)) return { ok: false, error: 'checkout.coto must be an object' };
-    if ('mode' in value.coto && !COTO_MODES.has(value.coto.mode)) {
-      return { ok: false, error: 'coto.mode must be off, mock or operator' };
-    }
-    if ('home_minimum_centavos' in value.coto && !isHomeFloor(value.coto.home_minimum_centavos)) {
-      return { ok: false, error: 'coto.home_minimum_centavos must be a non-negative integer' };
-    }
-  }
-  if ('mock_fail' in value && typeof value.mock_fail !== 'boolean') {
-    return { ok: false, error: 'mock_fail must be true or false' };
-  }
-  if ('dual_demo' in value && typeof value.dual_demo !== 'boolean') {
-    return { ok: false, error: 'dual_demo must be true or false' };
-  }
-  if ('caps' in value) {
-    if (!isRecord(value.caps)) return { ok: false, error: 'caps must be an object' };
-    for (const chain of ['dia', 'coto']) {
-      if (!(chain in value.caps)) continue;
-      const block = value.caps[chain];
-      if (!isRecord(block)) return { ok: false, error: `caps.${chain} must be an object` };
-      for (const key of ['per_order_centavos', 'daily_centavos']) {
-        if (!(key in block)) continue;
-        const amount = block[key];
-        if (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0) {
-          return { ok: false, error: `caps.${chain}.${key} must be a non-negative number` };
-        }
-      }
-    }
-  }
-  return { ok: true };
-}
-
-function derivedCheckout(values) {
-  const mock = values.sandbox_mock === true || values.sandbox_mock === 'true';
-  const manual = values.manual_checkout_enabled === true || values.manual_checkout_enabled === 'true';
-  const flow = values.manual_checkout_flow === 'guided' || values.manual_checkout_flow === 'headless'
-    ? values.manual_checkout_flow
-    : 'viewer';
-  const diaMode = mock ? 'mock' : manual ? 'self' : 'dry_run';
-  const cotoMode = mock ? 'mock' : 'off';
-  return {
-    dia: { mode: diaMode, flow },
-    coto: { mode: cotoMode },
-    mock_fail: values.sandbox_mock_fail === true || values.sandbox_mock_fail === 'true',
-    dual_demo: values.chat_dual_checkout_demo === true || values.chat_dual_checkout_demo === 'true',
-    caps: {
-      coto: { per_order_centavos: 0, daily_centavos: 0 },
-      dia: { per_order_centavos: 0, daily_centavos: 0 },
-    },
-  };
-}
-
-function applyPath(root, path, value) {
-  const parts = path.split('.');
-  const clone = isRecord(root) ? { ...root } : {};
-  let cursor = clone;
-  for (let i = 0; i < parts.length - 1; i++) {
-    const key = parts[i];
-    const child = cursor[key];
-    const next = isRecord(child) ? { ...child } : {};
-    cursor[key] = next;
-    cursor = next;
-  }
-  cursor[parts[parts.length - 1]] = value;
-  return clone;
-}
 
 function checkoutField(key) {
   if (key === 'checkout') return '';
@@ -298,21 +191,27 @@ try {
         console.error(`checkout.${path} is not a checkout field`);
         process.exitCode = 2;
       } else {
-        const rows = await sql`select key, value from config`;
-        const values = Object.fromEntries(rows.map((row) => [row.key, row.value]));
-        const existing = isRecord(values.checkout) ? values.checkout : null;
-        const inserted = applyPath(derivedCheckout(values), path, value);
-        const next = existing ? applyPath(existing, path, value) : inserted;
-        const check = validateCheckout(next);
-        if (!check.ok) {
-          console.error(check.error);
+        // A path update creates only the last key, and only when its parent
+        // already exists, so a new chain block was printed and not stored.
+        // Write the whole row, then print the row that was stored.
+        const error = await sql.begin(async (tx) => {
+          await tx`select value from config where key = 'checkout' for update`;
+          const rows = await tx`select key, value from config`;
+          const values = Object.fromEntries(rows.map((row) => [row.key, row.value]));
+          const next = mergeCheckoutField(values.checkout, derivedCheckout(values), path, value);
+          const check = validateCheckout(next);
+          if (!check.ok) return check.error;
+          await tx`
+            insert into config (key, value) values ('checkout', ${tx.json(next)})
+            on conflict (key) do update set value = excluded.value`;
+          return null;
+        });
+        if (error) {
+          console.error(error);
           process.exitCode = 2;
         } else {
-          const pgPath = `{${path.split('.').join(',')}}`;
-          await sql`
-            insert into config (key, value) values ('checkout', ${sql.json(inserted)})
-            on conflict (key) do update set value = jsonb_set(config.value, ${pgPath}::text[], ${sql.json(value)}, true)`;
-          console.log(`checkout = ${JSON.stringify(next)} on ${where(url)}`);
+          const [stored] = await sql`select value from config where key = 'checkout'`;
+          console.log(`checkout = ${JSON.stringify(stored.value)} on ${where(url)}`);
         }
       }
     } else if (OBJECT_KEYS[key]) {
