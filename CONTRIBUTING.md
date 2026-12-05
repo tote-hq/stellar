@@ -26,3 +26,5 @@ gitleaks protect --staged
 ```
 
 CI runs the unit tests and the web typecheck once per pull request, as a confirmation. Docs-only changes skip that run. The commands above are the real check.
+
+`.cursor/mcp.json` lists the MCP servers this repo uses. Orca disables any other globally configured server in a stellar worktree. To add a server, add it to this file.
