@@ -46,6 +46,8 @@ export interface CheckoutRecord {
   /** City asked in chat. The delivery city, if edited, is on resolvedAddress. */
   city?: string;
   shippingProvisionCentavos?: number;
+  /** ARS centavos locked for goods, the fee and the shipping provision. */
+  lockCentavos?: number;
   /** Pesos as the shopper saw them. */
   totalDisplay: string;
   retailer: string;
@@ -110,6 +112,10 @@ export interface CheckoutRecord {
   closeFailures?: number;
   /** Which alert has already been logged server-side, so a poll every 3 s logs it once. */
   alertLogged?: 'resolver_failed' | 'stuck';
+  /** Store total the worker reported after a placed pay, in centavos. */
+  chargedTotalCentavos?: number;
+  /** The unknown-outcome operator alert has already been logged for this order. */
+  unknownAlerted?: boolean;
 }
 
 const TTL_SECONDS = 60 * 60 * 24;

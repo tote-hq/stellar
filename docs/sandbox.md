@@ -203,8 +203,9 @@ The mapping into the escrow lives in `app/api/checkout/status/route.ts`:
 |---|---|
 | `running` / `queued` | report the phase; keep polling |
 | `done` + `payment: "placed"` | **settle**; job id, `orderFormId` and Día's order number go into the receipt hash (`basis|sandbox-order-placed`) |
+| `payment: "unknown"` | neither settle nor refund; the operator account is paused and the operator is alerted once |
 | `done` with any other `payment` (declined, not attempted, error), or `failed` | **refund**, with a reason the modal shows |
-| 404 (worker restarted, job lost) | treated as `failed` → **refund** |
+| 404 (worker restarted, and this job never pressed Pay) | treated as `failed` → **refund** |
 | network error / other non-2xx | not a verdict; keep polling (the buyer can self-refund after the 1h deadline) |
 
 The app sends `name`, `quantity` and `sku` per line, and the shopper's Día
@@ -288,9 +289,10 @@ Día places the order there is nothing left to finish.
   (refund).
 - **Name search is a fallback only.** Lines without a SKU still go through
   Jev's search, which adds one unit and can pick a different size or brand.
-- **Jobs are in memory.** A restart or redeploy loses running and finished
-  jobs; the app then refunds (404 → failed). That is the safe direction, but a
-  basket that did reach payment just before the restart is refunded too.
+- **Jobs are in memory.** A restart or redeploy loses a job that never pressed
+  Pay; the app then refunds (404 → failed). A press writes `pay_started` to
+  `pay_journal.sqlite3` under `SANDBOX_DATA_DIR` first. After a restart that
+  job answers `payment: unknown` instead of 404, and the app does not refund it.
 - **One account, one replica.** `railway.json` pins `numReplicas: 1`; scaling
   out would give each replica its own queue on the same account.
 - **Not deployed to Railway yet.** The service is configured but awaits

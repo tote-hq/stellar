@@ -177,6 +177,7 @@ export async function postCotoRealQuote(
     city,
     fulfillment,
     shippingProvisionCentavos: quoted.quote.shippingProvisionCentavos,
+    lockCentavos: quoted.quote.lockCentavos,
     ...(fulfillment === 'home'
       ? {
           resolvedAddress: {

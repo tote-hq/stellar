@@ -22,6 +22,45 @@ _ADD_WAIT_MS = 10_000
 # "Agregar a favoritos" and "Agregar a mi lista".
 _ADD_BUTTON = re.compile(r"^\s*Agregar(?: al carrito)?\s*$", re.I)
 _UNIT_GAP = re.compile(r"(\d)\s+([a-z]+)\b")
+_ARS = re.compile(r"(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})")
+_PAY_BUTTON = re.compile(r"^(Pagar|Confirmar compra)$", re.I)
+
+
+def _ars_centavos(raw: str) -> int | None:
+    text = raw.strip()
+    if "," not in text:
+        return None
+    whole, frac = text.rsplit(",", 1)
+    whole = whole.replace(".", "")
+    if not whole.isdigit() or not frac.isdigit():
+        return None
+    return int(whole) * 100 + int(frac.ljust(2, "0")[:2])
+
+
+def parse_pay_totals(text: str) -> dict | None:
+    """Goods, shipping and total from the pay page, in centavos. None when a label is missing."""
+    goods = shipping = total = None
+    for line in text.splitlines():
+        low = line.casefold()
+        money = _ARS.search(line)
+        if not money:
+            continue
+        cents = _ars_centavos(money.group(1))
+        if cents is None:
+            continue
+        if "subtotal" in low:
+            goods = cents
+        elif "env" in low:
+            shipping = cents
+        elif "total" in low and "subtotal" not in low:
+            total = cents
+    if goods is None or total is None:
+        return None
+    return {
+        "goods_centavos": goods,
+        "shipping_centavos": 0 if shipping is None else shipping,
+        "total_centavos": total,
+    }
 
 
 def _sku_rejected(line: str) -> dict:
@@ -458,7 +497,8 @@ class LiveCotoDriver:
         await self.page.goto("https://www.coto.com.ar/caja", wait_until="domcontentloaded")
         return {"ok": True}
 
-    async def payment(self) -> dict:
+    async def prepare_payment(self) -> dict:
+        """Select the saved card and the store checkbox. This does not press Pay."""
         if await self._cvv_visible():
             return {"needs_human": True}
         saved = self.page.get_by_role("radio", name=re.compile(r"tarjeta|visa|master|d[eé]bito|cr[eé]dito", re.I))
@@ -478,17 +518,71 @@ class LiveCotoDriver:
         # A challenge is a person solving the store's own widget. Do not press Pay again (R2).
         if outcome == "challenge":
             return {"needs_human": True}
-        pay = self.page.get_by_role("button", name=re.compile(r"^(Pagar|Confirmar compra)$", re.I))
+        return {"ok": True}
+
+    async def read_totals(self) -> dict | None:
+        return parse_pay_totals(await self._page_text())
+
+    async def press_pay(self) -> dict:
+        pay = self.page.get_by_role("button", name=_PAY_BUTTON)
         if await pay.count() == 0:
             return {"needs_human": True}
         await pay.first.click()
         await self.page.wait_for_timeout(1500)
         placed = await self._order_id()
+        charged = parse_pay_totals(await self._page_text())
         if placed:
-            return {"placed": placed}
+            out = {"placed": placed}
+            if charged is not None:
+                out["charged_total_centavos"] = charged["total_centavos"]
+            return out
         if await self._declined():
             return {"declined": True}
         return {"needs_human": True}
+
+    async def read_orders(self) -> dict:
+        """One look at Mis pedidos after a press whose outcome is unknown."""
+        try:
+            await self._open_orders()
+        except Exception:
+            return {}
+        placed = await self._order_id()
+        if not placed:
+            return {}
+        return {"store_order_id": placed}
+
+    async def _open_orders(self) -> None:
+        try:
+            rows = await self.page.evaluate(
+                """() => [...document.querySelectorAll('a[href]')].map((a) => ({
+                  name: (a.innerText || a.textContent || '').trim(),
+                  href: a.getAttribute('href') || ''
+                }))"""
+            )
+        except Exception:
+            return
+        if not isinstance(rows, list):
+            return
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            label = row.get("name")
+            href = row.get("href")
+            if not isinstance(label, str) or not isinstance(href, str) or not href.strip():
+                continue
+            if _norm_name(label) != "mis pedidos":
+                continue
+            absolute = urljoin(_COTO_PREFIX, href.strip())
+            if not absolute.startswith(_COTO_PREFIX):
+                continue
+            await self.page.goto(absolute, wait_until="domcontentloaded")
+            return
+
+    async def payment(self) -> dict:
+        prepared = await self.prepare_payment()
+        if prepared.get("needs_human") or prepared.get("fail") or prepared.get("declined"):
+            return prepared
+        return await self.press_pay()
 
     async def _cvv_visible(self) -> bool:
         field = self.page.get_by_label(re.compile(r"CVV|c[oó]digo de seguridad|security code", re.I))

@@ -34,6 +34,15 @@ export function checkoutAlert(
   return null;
 }
 
+/** One operator alert when a press ended unknown. A second poll does not alert again. */
+export function operatorUnknownAlert(rec: {
+  payment?: string | null;
+  unknownAlerted?: boolean;
+}): 'unknown_outcome' | null {
+  if (rec.payment !== 'unknown' || rec.unknownAlerted) return null;
+  return 'unknown_outcome';
+}
+
 /** Why a close failed, as a code. Reads the message only to classify it. */
 export function resolverFailureCode(err: unknown): string {
   const m = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
