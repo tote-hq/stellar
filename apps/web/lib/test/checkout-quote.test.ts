@@ -1,26 +1,30 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { pickBeloUsdc, quoteRate } from '../checkout/rate.ts';
+import { pickCriptoCompra, quoteRate } from '../checkout/rate.ts';
 import { pickSla, shippingFrom } from '../checkout/shipping.ts';
 
-// The dolarapi response the rate was specified against.
-const DOLARAPI = [
-  { exchange: 'belo', moneda: 'ARS', monedaBase: 'USD', criptomoneda: null, criptomonedaBase: 'USDT', compra: 1581, venta: 1561 },
-  { exchange: 'belo', moneda: 'ARS', monedaBase: 'USD', criptomoneda: null, criptomonedaBase: 'USDC', compra: 1584.179019465, venta: 1559.43782925 },
-  { exchange: 'belo', moneda: 'ARS', monedaBase: 'USD', criptomoneda: null, criptomonedaBase: 'USD_AR', compra: 1559.17, venta: 1485.25 },
-  { exchange: 'dolarapp', moneda: 'ARS', monedaBase: 'USD', criptomoneda: null, criptomonedaBase: 'USDC', compra: 1563.35, venta: 1560.9375 },
-];
+// The dólar cripto object dolarapi returns from /v1/dolares/cripto.
+const CRIPTO = {
+  moneda: 'USD',
+  casa: 'cripto',
+  nombre: 'Cripto',
+  compra: 1735.79,
+  venta: 1744.69,
+  fechaActualizacion: '2026-12-04T21:00:00.000Z',
+};
 
 describe('the quote rate', () => {
-  it('is belo USDC compra, not USDT and not another exchange', () => {
-    assert.equal(pickBeloUsdc(DOLARAPI), 1584.179019465);
+  it('is the cripto compra', () => {
+    assert.equal(pickCriptoCompra(CRIPTO), 1735.79);
   });
 
-  it('refuses a feed without it, or with an absurd number', () => {
-    assert.equal(pickBeloUsdc(DOLARAPI.filter((r) => r.exchange !== 'belo')), undefined);
-    assert.equal(pickBeloUsdc([{ exchange: 'belo', criptomonedaBase: 'USDC', compra: 1 }]), undefined);
-    assert.equal(pickBeloUsdc({ error: 'nope' }), undefined);
+  it('refuses another shape, another casa, or an absurd number', () => {
+    assert.equal(pickCriptoCompra({ ...CRIPTO, casa: 'blue' }), undefined);
+    assert.equal(pickCriptoCompra({ ...CRIPTO, moneda: 'ARS' }), undefined);
+    assert.equal(pickCriptoCompra({ ...CRIPTO, compra: 1 }), undefined);
+    assert.equal(pickCriptoCompra([{ exchange: 'belo', criptomonedaBase: 'USDC', compra: 1584 }]), undefined);
+    assert.equal(pickCriptoCompra({ error: 'nope' }), undefined);
   });
 
   it('does not fall back to another source when the feed is down', async () => {
