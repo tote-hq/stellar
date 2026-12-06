@@ -396,8 +396,14 @@ seguir en Día." It calls `choose_retailer` and does not `add_to_cart`. Later
 searches query that chain only. "Armar carrito" in a section is "Armá el
 carrito de Día …" (or Coto). That sentence calls `choose_retailer` if the
 order is not already that chain, then `add_to_cart` and `get_cart_link` in
-the same turn. The prompt, the tool description and the tool result say the
-same thing. Stopping after `choose_retailer` on an Armar turn leaves the
+the same turn. The loop records that chain before hop 0 when chain choice is
+on, the order is not already it, and the other basket has no lines — the same
+`choose_retailer` a card click uses, and for Coto the same freeze. A basket
+on the other chain is left for the switch confirm. A `choose_retailer` for
+the chain the order already is returns success and does not write again. In
+one hop, `choose_retailer` runs before `add_to_cart`; the results go back in
+the model's order. A chain-less Armar ask still records nothing. The prompt,
+the tool description and the tool result say the same thing. Stopping after `choose_retailer` on an Armar turn leaves the
 compare card on screen and no cart. While both chains are open, the search
 card shows one product per type per chain, the cheapest in the best-matching
 tier, picked on the server (`pickDia` / `pickCoto`). After a chain is chosen,

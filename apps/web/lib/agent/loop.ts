@@ -1,6 +1,6 @@
 import type Anthropic from '@anthropic-ai/sdk';
 
-import { callMcpTool, mcpToolsToAnthropic } from '../mcp/bridge';
+import { callMcpTool, mcpToolsToAnthropic } from '../mcp/bridge.ts';
 
 export { callMcpTool };
 import type { Session } from '../mcp/session';
@@ -10,18 +10,18 @@ import { chatDualCheckoutDemoEnabled, chatDualCompareEnabled, getRetailerSearch 
 import type { Product } from '@changuito/mcp/types';
 
 import type { UiEvent } from '../protocol';
-import { autoCompare } from './auto-compare';
+import { autoCompare } from './auto-compare.ts';
 import { cotoLocationCall, nextConnectedChain, noCoverageNote } from './chain-coverage.ts';
-import { syncRailCart } from './cart-sync';
-import { earlyCityAsk, earlyLocationAsk, transcriptHasPostal } from './early-ask';
-import { changuitoPrompt, payBanner, stateBanner } from './prompt';
+import { syncRailCart } from './cart-sync.ts';
+import { earlyCityAsk, earlyLocationAsk, transcriptHasPostal } from './early-ask.ts';
+import { changuitoPrompt, payBanner, stateBanner } from './prompt.ts';
 import { classifyTopic, offTopicRefusal } from './topic-guard.ts';
-import { anthropicProvider } from './providers/anthropic';
-import { openaiProvider } from './providers/openai';
+import { anthropicProvider } from './providers/anthropic.ts';
+import { openaiProvider } from './providers/openai.ts';
 import type { HopResult } from './providers/types';
 import { freezeAllowed, freezeCotoReal } from '../checkout/coto-real.ts';
-import { isBuildCartMessage } from '../retailer-choice.ts';
-import { beginChainSearch, beginDualSearch, chainChoiceOn, dualCheckoutStamp, searchMode } from './search-compare';
+import { buildCartChain, isBuildCartMessage, type Chain } from '../retailer-choice.ts';
+import { beginChainSearch, beginDualSearch, chainChoiceOn, dualCheckoutStamp, searchMode } from './search-compare.ts';
 import {
   autoRenderCart,
   cartWriteNeedsChoice,
@@ -33,7 +33,7 @@ import {
   runRenderTool,
   shopperNamedRetailer,
   type RenderCache,
-} from './render-tools';
+} from './render-tools.ts';
 
 /** A basket takes a handful of searches. Past this the model is stuck, not working. */
 const MAX_HOPS = 12;
@@ -163,6 +163,60 @@ function toolError(id: string, message: string): Anthropic.ToolResultBlockParam 
 }
 
 /**
+ * `choose_retailer` before any later tool in the same hop.
+ *
+ * The model often emits `add_to_cart` and `choose_retailer` together, with
+ * the add first. Reading the order at the add then refuses it, and the
+ * model asks the shopper which chain they just named. Stable: the relative
+ * order of every other tool stays.
+ */
+function chooseRetailerFirst(uses: Anthropic.ToolUseBlockParam[]): Anthropic.ToolUseBlockParam[] {
+  const choose: Anthropic.ToolUseBlockParam[] = [];
+  const rest: Anthropic.ToolUseBlockParam[] = [];
+  for (const use of uses) {
+    if (use.name === 'choose_retailer') choose.push(use);
+    else rest.push(use);
+  }
+  if (choose.length === 0) return uses;
+  return [...choose, ...rest];
+}
+
+/** A basket on the other chain. Switching it is the confirm dialog, not Armar. */
+function otherBasketHasLines(cache: RenderCache, chain: Chain): boolean {
+  const cart = cache.cart;
+  if (!cart || cart.lines.length === 0) return false;
+  if (cart.retailer !== 'dia' && cart.retailer !== 'coto') return false;
+  return cart.retailer !== chain;
+}
+
+/**
+ * An Armar click names the chain. Record it before the model runs, the same
+ * way a card click does, so the first `add_to_cart` is not refused for an
+ * unset order. A chain-less Armar ask does not record anything.
+ */
+async function recordNamedBuildCart(args: {
+  session: Session;
+  cache: RenderCache;
+  userText: string;
+  owner: string | null;
+  choiceOn: boolean;
+}): Promise<void> {
+  const chain = buildCartChain(args.userText);
+  if (!chain || !args.choiceOn) return;
+  if (args.session.state.getOrder() === chain) return;
+  if (otherBasketHasLines(args.cache, chain)) return;
+  if (chain === 'coto' && !freezeAllowed(args.cache.cotoRealDia, args.owner)) return;
+  const chosen = await callMcpTool(args.session.client, {
+    id: 'build-cart-choose',
+    name: 'choose_retailer',
+    input: { retailer: chain },
+  });
+  if (chosen.block.is_error === true || chain !== 'coto') return;
+  const frozen = freezeCotoReal(args.cache.cotoRealDia, args.cache.diaPairs ?? [], args.owner);
+  if (frozen.ok) args.cache.cotoRealDia = frozen.snapshot;
+}
+
+/**
  * Cart writes the loop refuses before they reach a store. A refusal is an
  * error result, so the model reads it and the basket is unchanged.
  */
@@ -184,6 +238,17 @@ function refusedCartCall(
     const retailer = (use.input as { retailer?: unknown } | null)?.retailer;
     if (retailer !== 'dia' && retailer !== 'coto') {
       return toolError(use.id, 'choose_retailer needs retailer dia or coto.');
+    }
+    // Already recorded, including by the pre-hop write on an Armar click.
+    // A second call must not write again and must not come back as a refusal
+    // the model then reads as "ask which chain".
+    if (retailer === ctx.order) {
+      const store = retailer === 'coto' ? 'Coto' : 'Día';
+      return {
+        type: 'tool_result',
+        tool_use_id: use.id,
+        content: `Order is already ${store}. Add the picks.`,
+      };
     }
     if (!shopperNamedRetailer(retailer, ctx.userText, ctx.priorAssistant)) {
       return toolError(
@@ -332,6 +397,20 @@ export async function runTurn(
     return { brain: 'early-ask' };
   }
 
+  // Before the banner and before hop 0. An Armar click already named the
+  // chain; recording it here is what keeps the first add from being refused.
+  await recordNamedBuildCart({
+    session,
+    cache: turn.cache,
+    userText,
+    owner,
+    choiceOn: chainChoiceOn({
+      compareOn: await chatDualCompareEnabled(),
+      cotoEnabled: search.enabled.coto === true,
+      retailer: session.state.getLocation()?.retailer,
+    }),
+  });
+
   const brain = process.env.OPENAI_API_KEY?.trim() ? openaiProvider() : anthropicProvider();
 
   const mcpTools = await mcpToolsToAnthropic(session.client);
@@ -424,10 +503,12 @@ export async function runTurn(
     if (msg.stopReason === 'pause_turn') continue;
     if (!uses.length) return { brain: brain.label }; // end_turn, or a reply with nothing to do
 
-    // Every result goes back in one user message. Splitting them across
-    // messages teaches the model not to call tools in parallel.
+    // Every result goes back in one user message, in the model's tool_use
+    // order. Execution runs choose_retailer first so a same-hop add reads
+    // the order that call just recorded. Splitting results across messages
+    // teaches the model not to call tools in parallel.
     const results: Anthropic.ToolResultBlockParam[] = [];
-    for (const use of uses) {
+    for (const use of chooseRetailerFirst(uses)) {
       // The trail is for work, not for drawing. An MCP call reaches a
       // supermarket and can take twenty seconds, so naming it explains the
       // wait and a ✗ explains a gap in the answer. A render tool only moves
@@ -597,7 +678,13 @@ export async function runTurn(
       results.push(result);
     }
 
-    turn.messages.push({ role: 'user', content: results });
+    const byId = new Map(results.map((result) => [result.tool_use_id, result]));
+    const inModelOrder: Anthropic.ToolResultBlockParam[] = [];
+    for (const use of uses) {
+      const result = byId.get(use.id);
+      if (result) inModelOrder.push(result);
+    }
+    turn.messages.push({ role: 'user', content: inModelOrder });
   }
 
   emit({

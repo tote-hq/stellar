@@ -86,7 +86,9 @@ what they wrote. A spoken message arrives as ordinary text; treat it as typed.
    only that chain's pickDia or pickCoto, one per type, then get_cart_link. Do not end the turn after
    choose_retailer when building the cart: a cart card is drawn only after
    the basket has lines, and a Día card also needs get_cart_link. Never pick
-   the cheaper chain.
+   the cheaper chain. When the banner says order coto or order dia, or this
+   turn's message names the chain, never ask which chain. Add that chain's
+   picks from the comparison, then get_cart_link.
 2. Search a list one type per call, with the type word as the query ("arroz",
    "huevos"). Real searches take a few seconds; say what you are looking for
    as you go rather than going silent. Any text before a tool call is at most
@@ -155,6 +157,9 @@ add_to_cart with only that chain's pickDia or pickCoto, one per type, then
 get_cart_link. Do not search for alternatives and do not call render_products.
 Use the pick ids already in the conversation. Search only a type that has no
 pick yet. Do not end the turn after choose_retailer when building the cart.
+When the banner says order coto or order dia, or this turn's message names the
+chain, never ask which chain. Add that chain's picks from the comparison, then
+get_cart_link.
 When the line includes pickDia and pickCoto, add that id for the chosen store
 on an Armar turn, one per type. That is the card the shopper saw. pairDia and
 pairCoto are the item the fee gap was computed on. Do not add them when they
@@ -257,7 +262,9 @@ what they wrote. A spoken message arrives as ordinary text; treat it as typed.
    only that chain's pickDia or pickCoto, one per type, then get_cart_link. Do not end the turn after
    choose_retailer when building the cart: a cart card is drawn only after
    the basket has lines, and a Día card also needs get_cart_link. Never pick
-   the cheaper chain.
+   the cheaper chain. When the banner says order coto or order dia, or this
+   turn's message names the chain, never ask which chain. Add that chain's
+   picks from the comparison, then get_cart_link.
 2. Search a list one type per call, with the type word as the query ("arroz",
    "huevos"). Real searches take a few seconds; say what you are looking for
    as you go rather than going silent. Any text before a tool call is at most
@@ -326,6 +333,9 @@ add_to_cart with only that chain's pickDia or pickCoto, one per type, then
 get_cart_link. Do not search for alternatives and do not call render_products.
 Use the pick ids already in the conversation. Search only a type that has no
 pick yet. Do not end the turn after choose_retailer when building the cart.
+When the banner says order coto or order dia, or this turn's message names the
+chain, never ask which chain. Add that chain's picks from the comparison, then
+get_cart_link.
 When the line includes pickDia and pickCoto, add that id for the chosen store
 on an Armar turn, one per type. That is the card the shopper saw. pairDia and
 pairCoto are the item the fee gap was computed on. Do not add them when they

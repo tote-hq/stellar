@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
+  buildCartChain,
   buildCartMessage,
   choiceMessage,
   confirmSwitchMessage,
@@ -48,5 +49,22 @@ describe('retailer choice', () => {
     );
     assert.equal(isBuildCartMessage('Quiero seguir en Coto.'), false);
     assert.equal(isBuildCartMessage('mostrame más arroz'), false);
+  });
+
+  it('buildCartChain names the chain of the Armar message', () => {
+    assert.equal(buildCartChain(buildCartMessage('coto')), 'coto');
+    assert.equal(buildCartChain(buildCartMessage('dia')), 'dia');
+    assert.equal(buildCartChain(`  ${buildCartMessage('coto')}  `), 'coto');
+    assert.equal(
+      buildCartChain('Armá el carrito con lo que charlamos y mostrame el pedido listo para pagar.'),
+      null,
+    );
+    assert.equal(
+      buildCartChain('Build the cart from what we discussed and show me the order ready to pay.'),
+      null,
+    );
+    assert.equal(buildCartChain(choiceMessage('coto')), null);
+    assert.equal(buildCartChain(choiceMessage('dia')), null);
+    assert.equal(buildCartChain('mostrame más arroz'), null);
   });
 });

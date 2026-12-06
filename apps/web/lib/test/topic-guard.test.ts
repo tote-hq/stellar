@@ -64,6 +64,7 @@ describe('topic guard', () => {
       const flat = prompt.replace(/\s+/g, ' ');
       assert.match(flat, /choose_retailer.{0,220}add_to_cart.{0,80}get_cart_link/);
       assert.match(flat, /Do not end the turn after choose_retailer/);
+      assert.match(flat, /never ask which chain/);
       assert.match(flat, /pairDia/);
       assert.match(flat, /pairCoto/);
     }

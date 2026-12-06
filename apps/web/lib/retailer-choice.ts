@@ -28,6 +28,18 @@ export function buildCartMessage(chain: Chain): string {
 }
 
 /**
+ * The chain named by a section's Armar click, after trim.
+ * The chain-less Armar asks (Spanish and English) and every other sentence
+ * return null: those still do not pick a store on their own.
+ */
+export function buildCartChain(text: string): Chain | null {
+  const trimmed = text.trim();
+  if (trimmed === buildCartMessage('dia')) return 'dia';
+  if (trimmed === buildCartMessage('coto')) return 'coto';
+  return null;
+}
+
+/**
  * The shopper asked to build the cart from what was already discussed.
  * Matches `buildCartMessage` for both chains and the es/en Armar ask, after trim.
  * Those ask strings are also `buildCartAsk` in `ui-copy.ts`. This file stays
