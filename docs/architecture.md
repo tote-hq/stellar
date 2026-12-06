@@ -355,40 +355,4 @@ gated; it is the default and it cannot spend anything.
 
 ## Repository layout
 
-```
-changuito/
-├── apps/web/                Next.js shopper — the agent, the UI, the API routes
-│   ├── app/api/             chat (SSE), deposit, order, balance, quote,
-│   │                          faucet, session, orders, network, human, settle
-│   ├── app/dev/             fixtures: /dev/ui (component gallery, the escrow
-│   │                          panel) and /dev/checkout (the rehearsal store)
-│   ├── components/          Chat, CheckoutModal, CartRail,
-│   │                          WalletWidget, HumanGate, Purchases, …
-│   └── lib/
-│       ├── agent/           loop, prompt, render-tools, turn-store, early-ask,
-│       │                     providers/ (the one model interface)
-│       ├── mcp/             boot (in-memory transport), bridge, session
-│       ├── ledger/          the deposit port; Stellar adapter; pure matcher
-│       ├── pay/             quote, confirm, issue card — no chain SDK
-│       ├── server/          the resolver key — server-only
-│       ├── chat-state.ts    the transcript reducer
-│       ├── order-check.ts   the server-side read of the shopper's cart
-│       ├── deposit*.ts      address, memo, gate; deposit-watch is a facade
-│       ├── card.ts          issuing, claiming, and never writing the PAN down
-│       ├── db.ts            orders, cards, chats — one place, plain SQL
-│       └── stellar.ts       RPC, Horizon, friendbot, unit maths, explorer links
-├── apps/landing/            marketing site for www.changuito.me
-├── apps/branding/           brand kit, sibling of the two apps (not a package)
-├── contracts/
-│   ├── escrow/              open, settle, refund, events — 19 tests, login-network checkout
-│   └── mock_usdc/           SEP-41 token, admin-gated mint — 15 tests
-├── packages/
-│   ├── mcp/                 the vendored MCP server — 304 tests
-│   ├── trust/               footer copy shared by both apps, so they cannot drift
-│   ├── escrow-bindings/     generated from the deployed wasm
-│   └── usdc-bindings/       generated from the deployed wasm
-├── supabase/migrations/     orders, chat, card_owner, shared_card
-├── e2e/                     Playwright: the checkout, and live-site smoke
-├── scripts/                 deploy.sh, setup-demo-asset, db migrate + invariants
-└── deployments.json         contract ids and accounts, written by the script
-```
+Folder and entry-file paths are listed in [docs/code-map.md](code-map.md).
