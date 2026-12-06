@@ -188,6 +188,8 @@ that file. `next build` keeps working for local checks.
 | Builds for non-production branches | off |
 | API token | the one Workers Builds creates. The deploy reads it from `CLOUDFLARE_API_TOKEN`, so nothing logs in interactively |
 
+Observability is declared in `cloudflare.config.ts`; changing it on the dashboard lasts only until the next deploy.
+
 The build command compiles `packages/mcp` and runs the Vite build. It does
 not read `DIRECT_URL` and it applies no SQL. A person runs `npm run db:migrate`
 on a machine that has that URL when the schema should change; that command is
