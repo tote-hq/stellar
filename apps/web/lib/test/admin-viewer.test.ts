@@ -31,6 +31,16 @@ describe('admin Coto viewer', { concurrency: false }, () => {
     assert.doesNotMatch(route, /checkoutStore\(\)\.set/);
   });
 
+  it('a start with no job shows the log code and message to the admin', () => {
+    assert.deepEqual(
+      adminViewerBody(null, 'closed', { code: 'SandboxStartError', message: 'sandbox answered 422' }),
+      { url: null, reason: 'closed', code: 'SandboxStartError', message: 'sandbox answered 422' },
+    );
+    const route = readFileSync(new URL('../../app/api/admin/orders/[id]/viewer/route.ts', import.meta.url), 'utf8');
+    assert.match(route, /resultCode/);
+    assert.match(route, /resultMessage/);
+  });
+
   it('posts the ticket to the viewer origin and never to a wildcard', () => {
     const url = 'https://sandbox.example/viewer/?job=abc&part=screen';
     const sent = viewerConnectMessage(url, 'abc', 'ticket-value');

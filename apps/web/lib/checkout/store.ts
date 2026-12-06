@@ -116,6 +116,8 @@ export interface CheckoutRecord {
   chargedTotalCentavos?: number;
   /** Worker failure code kept so a later poll can show shopperCopy. Not a secret. */
   resultCode?: string;
+  /** Error message stored next to resultCode. Never copied onto the shopper JSON. */
+  resultMessage?: string;
   /** The unknown-outcome operator alert has already been logged for this order. */
   unknownAlerted?: boolean;
 }

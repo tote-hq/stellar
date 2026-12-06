@@ -180,7 +180,13 @@ async function launchCotoJob(rec: CheckoutRecord, city: string): Promise<Respons
       escrowDeadline: Math.floor(deadlineMs / 1000),
     });
   } catch (err) {
-    console.error('[checkout/start] coto', err instanceof Error ? err.message : 'start failed');
+    if (err instanceof Error) {
+      console.error('[checkout/start] coto', err.name, err.message.replace(/[\r\n]+/g, ' '));
+      rec.resultCode = err.name;
+      rec.resultMessage = err.message;
+    } else {
+      console.error('[checkout/start] coto', 'start failed');
+    }
     rec.error = 'No pudimos arrancar la compra.';
     rec.jobId = 'none';
   }
@@ -188,7 +194,9 @@ async function launchCotoJob(rec: CheckoutRecord, city: string): Promise<Respons
   rec.startedAt = Date.now();
   delete rec.operatorQueuedAt;
   await checkoutStore().set(rec);
-  return Response.json(cotoShopperBody(rec, 'shopping', null), { headers: { 'cache-control': 'no-store' } });
+  const shown = cotoShopperBody(rec, 'shopping', null);
+  if (rec.jobId === 'none' && rec.error) shown.error = rec.error;
+  return Response.json(shown, { headers: { 'cache-control': 'no-store' } });
 }
 
 /** Status poll of an order that is still waiting for an account. */

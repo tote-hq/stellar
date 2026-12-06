@@ -135,4 +135,54 @@ describe('coto real start', () => {
     const stored = await checkoutStore().get(rec.orderId);
     assert.equal(stored?.jobId, 'none');
   });
+
+  it('a sandbox throw logs the error name and message and leaves them off the shopper JSON', async () => {
+    const { startCotoRealCheckout, __setCotoRealStartForTests } = await import('../checkout/coto-real-start.ts');
+    const logs: unknown[][] = [];
+    const previous = console.error;
+    console.error = (...args: unknown[]) => {
+      logs.push(args);
+    };
+    const thrown = new Error('sandbox answered 422');
+    thrown.name = 'SandboxStartError';
+    try {
+      __setCotoRealStartForTests({
+        readOrder: async () => ({
+          buyer: BUYER,
+          status: 'open',
+          amount: 10_000_000n,
+          basketHash: BASKET,
+        }),
+        catalog: async () => null,
+        starter: async () => {
+          throw thrown;
+        },
+      });
+      const rec = record();
+      rec.orderId = 'a1'.repeat(32);
+      rec.lines = [{ name: SENTINEL, skuId: 'sku-1', quantity: 1, lineTotal: '247400' }];
+      const res = await startCotoRealCheckout(rec, 'sig');
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('content-type')?.includes('application/json'), true);
+      const body = await res.json() as { error?: string | null; stage?: string };
+      const logged = logs.map((parts) => parts.map((part) => String(part)).join(' ')).join('\n');
+      assert.match(logged, /SandboxStartError/);
+      assert.match(logged, /sandbox answered 422/);
+      assert.equal(logged.includes(SENTINEL), false);
+      assert.equal(logged.includes('\n'), false);
+      const shopper = JSON.stringify(body);
+      assert.equal(shopper.includes(SENTINEL), false);
+      assert.equal(shopper.includes('sandbox answered 422'), false);
+      assert.equal(shopper.includes('SandboxStartError'), false);
+      assert.equal(shopper.includes('at '), false);
+      assert.equal(body.stage, 'shopping');
+      assert.equal(body.error, 'No pudimos arrancar la compra.');
+      assert.equal(rec.jobId, 'none');
+      assert.equal(rec.error, 'No pudimos arrancar la compra.');
+      assert.equal(rec.resultCode, 'SandboxStartError');
+      assert.equal(rec.resultMessage, 'sandbox answered 422');
+    } finally {
+      console.error = previous;
+    }
+  });
 });

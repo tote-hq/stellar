@@ -184,6 +184,7 @@ export function CotoRealModal({
     setBusy(true);
     setError(null);
     setErrorCode(null);
+    let escrowOpen = false;
     try {
       const tx = await wallet.openEscrow({
         orderId: quote.orderId,
@@ -196,21 +197,25 @@ export function CotoRealModal({
         { orderId: quote.orderId, tx },
         copy.failed,
       );
+      escrowOpen = true;
+      setOrderId(quote.orderId);
       const res = await fetchAs({ address: wallet.address, sign: wallet.accessToken }, '/api/checkout/start', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ orderId: quote.orderId, openSig: opened.openSig }),
       });
-      const body = (await res.json()) as { error?: string; note?: string | null };
-      if (!res.ok) {
-        setError(body.error ?? copy.failed);
-        setErrorCode(null);
+      const body = (await res.json().catch(() => null)) as { error?: string; note?: string | null } | null;
+      if (!body || !res.ok || body.error === 'No pudimos arrancar la compra.') {
+        setLive({ stage: 'refunded' });
         return;
       }
-      setOrderId(quote.orderId);
       setLive(body as StatusView);
       setNote(body.note ?? copy.working);
     } catch (err) {
+      if (escrowOpen) {
+        setLive({ stage: 'refunded' });
+        return;
+      }
       setError(err instanceof OpenConfirmationPending ? copy.pending : err instanceof Error && err.message ? err.message : copy.failed);
       setErrorCode(null);
     } finally {
