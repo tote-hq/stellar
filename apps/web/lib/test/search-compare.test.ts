@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
 import type { CatalogItem } from '@changuito/mcp/compare';
@@ -611,5 +612,11 @@ describe('quiet build-cart search', () => {
     assert.match(note, /pickCoto=c1/);
     assert.equal(cache.searches?.some((row) => row.query === 'leche'), true);
     assert.deepEqual(cache.compared, ['d1']);
+  });
+
+  it("Armar on the Coto section submits buildCartMessage('coto')", () => {
+    const chat = readFileSync(new URL('../../components/Chat.tsx', import.meta.url), 'utf8');
+    assert.match(chat, /onBuild=\{\(next\) => onChain\(next, 'build'\)\}/);
+    assert.match(chat, /submit\(kind === 'choose' \? choiceMessage\(next\) : buildCartMessage\(next\)\)/);
   });
 });

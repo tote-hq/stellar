@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 
 import type { Cart, Product } from '@changuito/mcp/types';
 
+import { buildCartMessage } from '../retailer-choice.ts';
 import type { UiEvent } from '../protocol.ts';
 import {
   autoRenderCart,
@@ -381,6 +382,11 @@ describe('product cards', () => {
       false,
     );
     assert.equal(shopperNamedRetailer('coto', 'sí', '¿Confirmás Coto?'), true);
+  });
+
+  it('shopperNamedRetailer still accepts the Armar Coto sentence and still refuses the unnamed chain', () => {
+    assert.equal(shopperNamedRetailer('coto', buildCartMessage('coto'), ''), true);
+    assert.equal(shopperNamedRetailer('dia', buildCartMessage('coto'), ''), false);
   });
 
   it('names Día only as a whole word', () => {
