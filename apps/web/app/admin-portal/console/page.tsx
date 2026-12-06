@@ -1,8 +1,23 @@
 'use client';
 
-import { useEffect, useState, type CSSProperties, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 
-type Chain = 'dia' | 'coto';
+import { AdminHeader } from '../AdminHeader.tsx';
+import styles from '../admin.module.css';
+import {
+  accountDetail,
+  accountName,
+  accountStatusTone,
+  accountStatusWord,
+  chainLabel,
+  challengeTitle,
+  expiryText,
+  orderRows,
+  shortOrderId,
+  type AccountView,
+  type ConsoleChain,
+} from '../../../lib/admin/operator-desk.ts';
+
 type Kind = 'otp' | 'bank_push' | 'captcha' | 'card' | 'unknown';
 
 interface Challenge {
@@ -13,14 +28,7 @@ interface Challenge {
   label: string;
   orderId: string;
   accountId: string;
-  chain: Chain;
-}
-
-interface AccountRow {
-  id: string;
-  chain: Chain;
-  status: 'free' | 'busy' | 'paused' | 'off';
-  currentOrder: string | null;
+  chain: ConsoleChain;
 }
 
 interface ChainCaps {
@@ -35,14 +43,14 @@ interface ModeChip {
 }
 
 interface QueueRow {
-  chain: Chain;
+  chain: ConsoleChain;
   orderId: string;
   position: number;
 }
 
 interface ConsoleBody {
   challenges?: Challenge[];
-  accounts?: AccountRow[];
+  accounts?: AccountView[];
   caps?: { dia: ChainCaps; coto: ChainCaps };
   modes?: { dia: ModeChip; coto: ModeChip };
   queue?: QueueRow[];
@@ -50,17 +58,6 @@ interface ConsoleBody {
 
 const DIA_MODES = ['off', 'mock', 'dry_run', 'self', 'operator'] as const;
 const COTO_MODES = ['off', 'mock', 'operator'] as const;
-
-const TARGET: CSSProperties = { minHeight: 44, minWidth: 44 };
-const SECTION: CSSProperties = { margin: '0 0 1.5rem' };
-const CELL: CSSProperties = { textAlign: 'left', padding: '0.5rem 0.75rem', verticalAlign: 'top' };
-
-const STATUS_LABEL: Record<AccountRow['status'], string> = {
-  free: 'libre',
-  busy: 'ocupada',
-  paused: 'pausada',
-  off: 'apagada',
-};
 
 const MODE_LABEL: Record<string, string> = {
   off: 'apagado',
@@ -70,12 +67,15 @@ const MODE_LABEL: Record<string, string> = {
   operator: 'operador',
 };
 
-function pesos(centavos: number): string {
-  return new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(centavos / 100);
+function toneClass(tone: 'neutral' | 'ok' | 'warn' | 'off'): string {
+  if (tone === 'ok') return styles.toneOk;
+  if (tone === 'warn') return styles.toneWarn;
+  if (tone === 'off') return styles.toneOff;
+  return styles.toneNeutral;
 }
 
-function chainName(chain: Chain): string {
-  return chain === 'dia' ? 'Día' : 'Coto';
+function pesos(centavos: number): string {
+  return new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(centavos / 100);
 }
 
 export default function OperatorConsole() {
@@ -84,6 +84,7 @@ export default function OperatorConsole() {
   const [codes, setCodes] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [modes, setModes] = useState<{ dia: string; coto: string }>({ dia: 'off', coto: 'off' });
+  const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     let stop = false;
@@ -104,9 +105,11 @@ export default function OperatorConsole() {
     };
     void pull();
     const timer = setInterval(() => void pull(), 3000);
+    const clock = setInterval(() => setNow(Date.now()), 1000);
     return () => {
       stop = true;
       clearInterval(timer);
+      clearInterval(clock);
     };
   }, []);
 
@@ -135,7 +138,7 @@ export default function OperatorConsole() {
     }));
   }
 
-  async function saveMode(chain: Chain) {
+  async function saveMode(chain: ConsoleChain) {
     setError(null);
     const res = await fetch('/api/admin/checkout', {
       method: 'POST',
@@ -145,151 +148,178 @@ export default function OperatorConsole() {
     if (!res.ok) setError('No pudimos guardar el modo.');
   }
 
-  const challenges = body.challenges ?? [];
+  const challenges = [...(body.challenges ?? [])].sort((a, b) => a.expires_at - b.expires_at);
   const accounts = body.accounts ?? [];
-  const queue = body.queue ?? [];
+  const queue = orderRows(accounts, challenges, body.queue ?? []);
 
   return (
-    <main data-testid="operator-console" style={{ height: '100dvh', overflow: 'auto', padding: '1.5rem 2rem', color: 'var(--text)' }}>
-      <header style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexWrap: 'wrap', margin: '0 0 1rem' }}>
-        <h1 style={{ margin: 0 }}>Consola</h1>
-        <a href="/" style={TARGET}>Pedidos</a>
-        {(['dia', 'coto'] as const).map((chain) => {
-          const chip = body.modes?.[chain];
-          return (
-            <span key={chain} data-testid={`operator-mode-chip-${chain}`} style={{ ...TARGET, display: 'inline-flex', alignItems: 'center' }}>
-              {chainName(chain)} · {chip?.mode ?? '…'}
-              {chip?.reason ? ` · ${chip.reason}` : ''}
-            </span>
-          );
-        })}
-      </header>
-
-      <section style={SECTION} aria-labelledby="operator-challenges-title">
-        <h2 id="operator-challenges-title">Desafíos</h2>
-        {error ? <p role="alert">{error}</p> : null}
-        <div data-testid="operator-challenge-queue">
-          {challenges.map((challenge) => (
-            <article key={challenge.id} data-testid="operator-challenge" data-kind={challenge.kind} style={{ margin: '0 0 1rem', padding: '0.75rem', background: 'var(--surface)', borderRadius: 'var(--radius)' }}>
-              <p style={{ margin: '0 0 0.5rem' }}>
-                {chainName(challenge.chain)} · {challenge.label}
-              </p>
-              {challenge.kind === 'otp' ? (
-                <form onSubmit={(event) => void sendCode(challenge, event)}>
-                  <label htmlFor={`code-${challenge.id}`}>Código</label>
-                  <input
-                    id={`code-${challenge.id}`}
-                    data-testid="operator-challenge-code"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    maxLength={8}
-                    value={codes[challenge.id] ?? ''}
-                    onChange={(event) => setCodes((current) => ({ ...current, [challenge.id]: event.target.value }))}
-                    style={{ ...TARGET, margin: '0 0.5rem', color: 'var(--text)', background: 'var(--surface)' }}
-                  />
-                  <button type="submit" className="btn" data-testid="operator-challenge-send">
-                    Enviar
-                  </button>
-                </form>
-              ) : null}
-              {challenge.kind === 'captcha' || challenge.kind === 'card' || challenge.kind === 'unknown' ? (
-                <a className="btn" data-testid="operator-challenge-open" href={`/orders/${challenge.orderId}`}>
-                  Abrir navegador
-                </a>
-              ) : null}
-              {challenge.kind === 'bank_push' ? (
-                <p data-testid="operator-challenge-wait" style={{ margin: 0 }}>
-                  Esperá la aprobación del banco.
-                </p>
-              ) : null}
-            </article>
-          ))}
-        </div>
-      </section>
-
-      <section style={SECTION} aria-labelledby="operator-accounts-title">
-        <h2 id="operator-accounts-title">Cuentas</h2>
-        <table data-testid="operator-accounts" style={{ width: '100%', borderCollapse: 'collapse' }}>
-          <thead>
-            <tr>
-              <th scope="col" style={CELL}>Cuenta</th>
-              <th scope="col" style={CELL}>Cadena</th>
-              <th scope="col" style={CELL}>Estado</th>
-              <th scope="col" style={CELL}>Pedido</th>
-            </tr>
-          </thead>
-          <tbody>
+    <main data-testid="operator-console" className={styles.page}>
+      <AdminHeader current="console" modes={body.modes} />
+      <div className={styles.pageHead}>
+        <h1>Consola</h1>
+      </div>
+      <div className={styles.grid}>
+        <section className={`${styles.col} ${styles.colAccounts}`} data-testid="operator-col-accounts" aria-labelledby="operator-accounts-title">
+          <h2 id="operator-accounts-title">Cuentas de operador</h2>
+          <div className={styles.stack} data-testid="operator-accounts">
+            {accounts.length === 0 ? <p className={styles.muted}>El worker no reporta cuentas.</p> : null}
             {accounts.map((account) => (
-              <tr key={account.id} data-testid="operator-account">
-                <td style={CELL}>{account.id}</td>
-                <td style={CELL}>{chainName(account.chain)}</td>
-                <td style={CELL}>{STATUS_LABEL[account.status]}</td>
-                <td style={{ ...CELL, overflowWrap: 'anywhere' }}>{account.currentOrder}</td>
-              </tr>
+              <article key={account.id} className={styles.account} data-testid="operator-account">
+                <div className={styles.accountTop}>
+                  <strong>{accountName(account.id)}</strong>
+                  <span className={`${styles.chip} ${toneClass(accountStatusTone(account.status))}`}>
+                    {accountStatusWord(account.status)}
+                  </span>
+                </div>
+                <p className={styles.detail}>{accountDetail(account, now)}</p>
+              </article>
             ))}
-          </tbody>
-        </table>
-      </section>
+          </div>
 
-      <section style={SECTION} aria-labelledby="operator-caps-title">
-        <h2 id="operator-caps-title">Topes</h2>
-        <p>Los topes se cambian con el comando de configuración.</p>
-        {(['dia', 'coto'] as const).map((chain) => {
-          const caps = body.caps?.[chain];
-          if (!caps) return null;
-          return (
-            <p key={chain} data-testid={`operator-caps-${chain}`}>
-              {chainName(chain)}: gastado hoy {pesos(caps.spentCentavos)}, tope por pedido {pesos(caps.perOrderCentavos)}, tope diario {pesos(caps.dailyCentavos)}
-            </p>
-          );
-        })}
-      </section>
+          <h2 id="operator-caps-title" style={{ marginTop: 24 }}>Topes y apagado</h2>
+          <div className={styles.card}>
+            {(['coto', 'dia'] as const).map((chain) => {
+              const caps = body.caps?.[chain];
+              const options = chain === 'dia' ? DIA_MODES : COTO_MODES;
+              const bothZero = caps != null && caps.perOrderCentavos === 0 && caps.dailyCentavos === 0;
+              return (
+                <div key={chain} className={styles.capBlock} data-testid={`operator-caps-${chain}`}>
+                  <p style={{ margin: '0 0 8px', fontWeight: 700 }}>{chainLabel(chain)}</p>
+                  {caps == null ? null : bothZero ? (
+                    <p className={styles.detail}>Sin topes: no compra con operador.</p>
+                  ) : (
+                    <>
+                      <p className={styles.capRow}>
+                        <span>Gastado hoy</span>
+                        <span>{pesos(caps.spentCentavos)} / {pesos(caps.dailyCentavos)}</span>
+                      </p>
+                      {caps.perOrderCentavos > 0 ? (
+                        <p className={styles.capRow}>
+                          <span>Tope por pedido</span>
+                          <span>{pesos(caps.perOrderCentavos)}</span>
+                        </p>
+                      ) : null}
+                    </>
+                  )}
+                  <form
+                    className={styles.modeForm}
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void saveMode(chain);
+                    }}
+                  >
+                    <label htmlFor={`mode-${chain}`}>Modo de {chainLabel(chain)}</label>
+                    <select
+                      id={`mode-${chain}`}
+                      data-testid={`operator-mode-${chain}`}
+                      value={modes[chain]}
+                      onChange={(event) => setModes((current) => ({ ...current, [chain]: event.target.value }))}
+                    >
+                      {options.map((mode) => (
+                        <option key={mode} value={mode}>
+                          {MODE_LABEL[mode]}
+                        </option>
+                      ))}
+                    </select>
+                    <button type="submit" className="btn" data-testid={`operator-mode-save-${chain}`}>
+                      Guardar
+                    </button>
+                  </form>
+                </div>
+              );
+            })}
+            <p className={styles.muted}>Los topes se cambian con el comando de configuración.</p>
+          </div>
+        </section>
 
-      <section style={SECTION} aria-labelledby="operator-modes-title">
-        <h2 id="operator-modes-title">Modo</h2>
-        {(['dia', 'coto'] as const).map((chain) => {
-          const options = chain === 'dia' ? DIA_MODES : COTO_MODES;
-          return (
-            <form
-              key={chain}
-              style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', margin: '0 0 0.75rem' }}
-              onSubmit={(event) => {
-                event.preventDefault();
-                void saveMode(chain);
-              }}
-            >
-              <label htmlFor={`mode-${chain}`}>Modo de {chainName(chain)}</label>
-              <select
-                id={`mode-${chain}`}
-                data-testid={`operator-mode-${chain}`}
-                value={modes[chain]}
-                onChange={(event) => setModes((current) => ({ ...current, [chain]: event.target.value }))}
-                style={TARGET}
+        <section className={`${styles.col} ${styles.colChallenges}`} data-testid="operator-col-challenges" aria-labelledby="operator-challenges-title">
+          <div className={styles.sectionHead}>
+            <h2 id="operator-challenges-title">Desafíos esperando al operador</h2>
+            <p className={styles.muted}>Ordenados por vencimiento</p>
+          </div>
+          {error ? <p role="alert">{error}</p> : null}
+          <div className={styles.stack} data-testid="operator-challenge-queue">
+            {challenges.length === 0 ? (
+              <p className={styles.muted}>No hay desafíos. Cuando una cuenta necesite un código o una aprobación, aparece acá.</p>
+            ) : null}
+            {challenges.map((challenge, index) => (
+              <article
+                key={challenge.id}
+                data-testid="operator-challenge"
+                data-kind={challenge.kind}
+                className={index === 0 ? `${styles.card} ${styles.urgent}` : styles.card}
               >
-                {options.map((mode) => (
-                  <option key={mode} value={mode}>
-                    {MODE_LABEL[mode]}
-                  </option>
-                ))}
-              </select>
-              <button type="submit" className="btn" data-testid={`operator-mode-save-${chain}`}>
-                Guardar
-              </button>
-            </form>
-          );
-        })}
-      </section>
+                <div className={styles.accountTop}>
+                  <p className={styles.queueTitle}>
+                    <a href={`/orders/${challenge.orderId}`} title={challenge.orderId}>
+                      {shortOrderId(challenge.orderId)}
+                    </a>
+                    {challengeTitle(challenge).slice(shortOrderId(challenge.orderId).length)}
+                  </p>
+                  <span className={`${styles.chip} ${styles.toneWarn}`}>{expiryText(challenge.expires_at, now)}</span>
+                </div>
+                <p className={styles.detail}>
+                  {challenge.label} · Cuenta {accountName(challenge.accountId)}
+                </p>
+                {challenge.kind === 'otp' ? (
+                  <form onSubmit={(event) => void sendCode(challenge, event)} style={{ marginTop: 10 }}>
+                    <label htmlFor={`code-${challenge.id}`}>Código</label>
+                    <input
+                      id={`code-${challenge.id}`}
+                      data-testid="operator-challenge-code"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={8}
+                      value={codes[challenge.id] ?? ''}
+                      onChange={(event) => setCodes((current) => ({ ...current, [challenge.id]: event.target.value }))}
+                      className={styles.code}
+                    />
+                    <button type="submit" className="btn" data-testid="operator-challenge-send">
+                      Enviar
+                    </button>
+                  </form>
+                ) : null}
+                {challenge.kind === 'captcha' || challenge.kind === 'card' || challenge.kind === 'unknown' ? (
+                  <p className={styles.detail}>
+                    Resolvelo en el navegador en vivo. La cuenta queda pausada hasta entonces.{' '}
+                    <a className="btn btn-ghost" data-testid="operator-challenge-open" href={`/orders/${challenge.orderId}`}>
+                      Abrir navegador
+                    </a>
+                  </p>
+                ) : null}
+                {challenge.kind === 'bank_push' ? (
+                  <p data-testid="operator-challenge-wait" className={styles.detail}>
+                    Aprobá en el teléfono del operador. Nada que escribir acá.
+                  </p>
+                ) : null}
+              </article>
+            ))}
+          </div>
+        </section>
 
-      <section style={SECTION} aria-labelledby="operator-queue-title">
-        <h2 id="operator-queue-title">Cola</h2>
-        <ol data-testid="operator-queue">
-          {queue.map((row) => (
-            <li key={`${row.chain}-${row.orderId}`} data-testid="operator-queue-row">
-              {chainName(row.chain)} · posición {row.position} · {row.orderId}
-            </li>
-          ))}
-        </ol>
-      </section>
+        <section className={`${styles.col} ${styles.colOrders}`} data-testid="operator-col-orders" aria-labelledby="operator-queue-title">
+          <h2 id="operator-queue-title">Cola de pedidos</h2>
+          <div className={styles.card} data-testid="operator-queue">
+            {queue.length === 0 ? <p className={styles.muted}>No hay pedidos en curso.</p> : null}
+            {queue.map((row) => (
+              <div key={`${row.chip}-${row.orderId}`} className={styles.queueRow} data-testid="operator-queue-row">
+                <div>
+                  <p className={styles.queueTitle}>
+                    <a href={`/orders/${row.orderId}`} title={row.orderId}>
+                      {shortOrderId(row.orderId)} · {chainLabel(row.chain)}
+                    </a>
+                  </p>
+                  <p className={styles.detail}>{row.detail}</p>
+                </div>
+                <span className={`${styles.chip} ${row.chip === 'Pagando' ? styles.toneWarn : styles.toneOff}`}>
+                  {row.chip}
+                </span>
+              </div>
+            ))}
+          </div>
+          <p className={styles.note}>Después de “Pagando”, un error nunca reintenta: primero se revisa “Mis pedidos” en Coto.</p>
+        </section>
+      </div>
     </main>
   );
 }

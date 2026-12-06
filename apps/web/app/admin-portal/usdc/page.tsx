@@ -2,6 +2,9 @@
 
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 
+import { AdminHeader } from '../AdminHeader.tsx';
+import styles from '../admin.module.css';
+
 type Source = 'mock' | 'circle';
 type Key = 'usdc_source_guest' | 'usdc_source_signed_in';
 
@@ -149,24 +152,13 @@ export default function UsdcSourcePage() {
   }
 
   return (
-    <main
-      data-testid="admin-usdc"
-      style={{
-        padding: '1.5rem 2rem',
-        color: 'var(--chg-espresso)',
-        background: 'var(--chg-offwhite)',
-        minHeight: '100dvh',
-        colorScheme: 'light',
-      }}
-    >
-      <header style={{ display: 'flex', gap: '1.5rem', alignItems: 'center', margin: '0 0 1.5rem' }}>
-        <a href="/orders" style={{ ...TARGET, display: 'inline-flex', alignItems: 'center' }}>
-          Pedidos
-        </a>
-        <h1 style={{ margin: 0, fontSize: '1.25rem' }}>Moneda de prueba</h1>
-      </header>
-
-      <p style={{ margin: '0 0 0.25rem' }}>Elegí qué USDC ve cada tipo de sesión en testnet.</p>
+    <main data-testid="admin-usdc" className={styles.page}>
+      <AdminHeader current="usdc" />
+      <div className={styles.pageHead}>
+        <h1>Moneda de prueba</h1>
+      </div>
+      <div className={styles.usdcColumn} data-testid="admin-usdc-column">
+      <p className={styles.usdcLead}>Elegí qué USDC ve cada tipo de sesión en testnet.</p>
       <p style={{ margin: '0 0 1.5rem' }}>El pago sigue usando el USDC de prueba de changuito.</p>
 
       {expired ? (
@@ -198,6 +190,7 @@ export default function UsdcSourcePage() {
       />
         </>
       )}
+      </div>
     </main>
   );
 }
@@ -226,9 +219,9 @@ function SourceCard({
       data-testid={testId}
       style={{
         border: '1px solid var(--border)',
-        borderRadius: 14,
+        borderRadius: 16,
         background: '#fff',
-        padding: '1rem 1.25rem',
+        padding: 18,
         margin: '0 0 1rem',
       }}
     >

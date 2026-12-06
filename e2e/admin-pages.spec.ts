@@ -1,0 +1,145 @@
+import { expect, test, type Page } from '@playwright/test';
+
+import { ADMIN_COOKIE, signAdminCookie } from '../apps/web/lib/admin/cookie';
+import { installAdminDeskMocks, installUsdcMocks, SAMPLE_ORDER } from './support/admin-pages-mocks';
+import { emptyConsoleBody, installConsoleFixture, o3ConsoleBody } from './support/operator-console-mocks';
+
+/**
+ * OC-10…OC-14 and AP-05…AP-12. Stubbed admin APIs. No store and no charge.
+ */
+
+const SECRET = 'e2e-admin-session';
+const ORIGIN = 'http://admin.localhost:3124';
+
+async function signIn(page: Page) {
+  const token = await signAdminCookie(
+    { exp: Date.now() + 60 * 60 * 1000, csrf: 'e2e-csrf', jti: 'e2e-admin-pages' },
+    SECRET,
+  );
+  if (!token) throw new Error('admin cookie was not signed');
+  await page.context().addCookies([
+    {
+      name: ADMIN_COOKIE,
+      value: token,
+      url: `${ORIGIN}/`,
+      httpOnly: true,
+      secure: true,
+      sameSite: 'Strict',
+    },
+    {
+      name: 'chg_consent',
+      value: 'granted',
+      url: `${ORIGIN}/`,
+    },
+  ]);
+}
+
+test('OC-10 to OC-13 the console matches O3 on desktop and on a phone', async ({ page }) => {
+  installConsoleFixture(page, o3ConsoleBody());
+  await signIn(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${ORIGIN}/console`);
+  await expect(page.getByTestId('operator-console')).toBeVisible();
+  await expect(page.getByText('esperando código')).toBeVisible();
+  await expect(page.getByTestId('operator-mode-chip-coto')).toContainText('operador');
+  await expect(page.getByTestId('operator-mode-chip-dia')).toContainText('simulado');
+
+  const accounts = await page.getByTestId('operator-col-accounts').boundingBox();
+  const challenges = await page.getByTestId('operator-col-challenges').boundingBox();
+  const orders = await page.getByTestId('operator-col-orders').boundingBox();
+  expect(accounts && challenges && orders).toBeTruthy();
+  expect(accounts!.x).toBeLessThan(challenges!.x);
+  expect(challenges!.x).toBeLessThan(orders!.x);
+
+  const first = page.getByTestId('operator-challenge').first();
+  const width = await first.evaluate((el) => getComputedStyle(el).borderTopWidth);
+  expect(width).toBe('2px');
+  const rest = page.getByTestId('operator-challenge').nth(1);
+  expect(await rest.evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe('1px');
+
+  const before = await first.innerText();
+  await expect.poll(async () => first.innerText(), { timeout: 4000 }).not.toBe(before);
+
+  await page.screenshot({ path: 'test-results/operator-console/o3-desktop.png' });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const phoneChallenges = await page.getByTestId('operator-col-challenges').boundingBox();
+  const phoneAccounts = await page.getByTestId('operator-col-accounts').boundingBox();
+  const phoneOrders = await page.getByTestId('operator-col-orders').boundingBox();
+  expect(phoneChallenges!.y).toBeLessThan(phoneAccounts!.y);
+  expect(phoneAccounts!.y).toBeLessThan(phoneOrders!.y);
+  await page.screenshot({ path: 'test-results/operator-console/o3-phone.png' });
+});
+
+test('OC-14 every console section has its empty sentence', async ({ page }) => {
+  installConsoleFixture(page, emptyConsoleBody());
+  await signIn(page);
+  await page.goto(`${ORIGIN}/console`);
+  await expect(page.getByText('El worker no reporta cuentas.')).toBeVisible();
+  await expect(page.getByText('No hay desafíos. Cuando una cuenta necesite un código o una aprobación, aparece acá.')).toBeVisible();
+  await expect(page.getByText('No hay pedidos en curso.')).toBeVisible();
+  await expect(page.getByText('Sin topes: no compra con operador.').first()).toBeVisible();
+});
+
+test('AP-05 to AP-09 Pedidos keeps one row per note, Listo and the short id', async ({ page }) => {
+  installAdminDeskMocks(page, 'rows');
+  await signIn(page);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${ORIGIN}/`);
+  await expect(page.getByTestId('admin-notification')).toHaveCount(3);
+  await expect(page.getByText('3 sin atender')).toBeVisible();
+  await expect(page.getByText(SAMPLE_ORDER)).toHaveCount(0);
+  await expect(page.getByText('GABC…WXYZ')).toBeVisible();
+  await expect(page.getByLabel('Sin cliente').first()).toBeVisible();
+
+  const open = page.getByTestId('admin-filter-open');
+  const all = page.getByTestId('admin-filter-all');
+  await expect(open).toHaveAttribute('aria-pressed', 'true');
+  await expect(all).toHaveAttribute('aria-pressed', 'false');
+  expect((await open.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+
+  const sms = page.getByTestId('admin-notification').filter({ hasText: 'código SMS' });
+  await sms.getByRole('button', { name: 'Copiar' }).click();
+  await expect(sms.getByRole('button', { name: 'Copiado' })).toBeVisible();
+  await expect.poll(async () => page.evaluate(() => navigator.clipboard.readText())).toBe(SAMPLE_ORDER);
+
+  await sms.getByTestId('admin-notification-read').click();
+  await expect(page.getByTestId('admin-notification')).toHaveCount(2);
+  await all.click();
+  await expect(page.getByTestId('admin-notification')).toHaveCount(3);
+  const readBorder = await sms.locator('td').first().evaluate((el) => getComputedStyle(el).borderTopColor);
+  expect(readBorder).toBe('rgb(26, 127, 75)');
+  const other = page.getByTestId('admin-notification').filter({ hasText: 'quedó hecho' });
+  const openBorder = await other.locator('td').first().evaluate((el) => getComputedStyle(el).borderTopColor);
+  expect(openBorder).toBe('rgb(244, 185, 66)');
+
+  await page.screenshot({ path: 'test-results/admin-pages/pedidos-desktop.png' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
+  expect(overflow).toBe(true);
+  await page.screenshot({ path: 'test-results/admin-pages/pedidos-phone.png' });
+});
+
+test('AP-11 an empty desk says there is nothing to attend', async ({ page }) => {
+  installAdminDeskMocks(page, 'empty');
+  await signIn(page);
+  await page.goto(`${ORIGIN}/`);
+  await expect(page.getByText('No hay pedidos para atender.')).toBeVisible();
+  await page.getByTestId('admin-filter-all').click();
+  await expect(page.getByText('Todavía no hay pedidos.')).toBeVisible();
+});
+
+test('AP-12 Moneda de prueba stays inside 40rem and keeps the card order', async ({ page }) => {
+  installUsdcMocks(page);
+  await signIn(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${ORIGIN}/usdc`);
+  await expect(page.getByTestId('admin-usdc-guest')).toBeVisible();
+  const column = await page.getByTestId('admin-usdc-column').boundingBox();
+  expect(column!.width).toBeLessThanOrEqual(640);
+  const guest = await page.getByTestId('admin-usdc-guest').boundingBox();
+  const signedIn = await page.getByTestId('admin-usdc-signed-in').boundingBox();
+  expect(guest!.y).toBeLessThan(signedIn!.y);
+  await page.screenshot({ path: 'test-results/admin-pages/usdc-desktop.png' });
+});

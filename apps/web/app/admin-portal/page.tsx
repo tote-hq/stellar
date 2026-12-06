@@ -2,6 +2,10 @@
 
 import { useEffect, useState, type CSSProperties } from 'react';
 
+import { AdminHeader } from './AdminHeader.tsx';
+import styles from './admin.module.css';
+import { noteKindChip, relativeAge, shortOrderId, shortWallet, visibleNotes } from '../../lib/admin/desk.ts';
+
 interface Note {
   id: string;
   kind: string;
@@ -30,6 +34,12 @@ const HEAD: CSSProperties = {
   padding: '0.5rem 0.75rem',
 };
 
+function toneClass(tone: 'warn' | 'neutral' | 'ok'): string {
+  if (tone === 'ok') return styles.toneOk;
+  if (tone === 'warn') return styles.toneWarn;
+  return styles.toneNeutral;
+}
+
 function noteTime(createdAt: string): string {
   const date = new Date(createdAt);
   if (Number.isNaN(date.getTime())) return createdAt;
@@ -56,106 +66,184 @@ function cellEdges(border: string, place: 'start' | 'middle' | 'end'): CSSProper
 export default function AdminDesk() {
   const [csrf, setCsrf] = useState('');
   const [notes, setNotes] = useState<Note[]>([]);
+  const [filter, setFilter] = useState<'open' | 'all'>('open');
+  const [expired, setExpired] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     let stop = false;
     const pull = async () => {
       const session = await fetch('/api/admin/session', { cache: 'no-store' });
+      if (session.status === 401) {
+        if (!stop) setExpired(true);
+        return;
+      }
       if (!session.ok) return;
       const token = (await session.json()) as { csrf?: string };
       if (!stop && token.csrf) setCsrf(token.csrf);
       const res = await fetch('/api/admin/notifications', { cache: 'no-store' });
+      if (res.status === 401) {
+        if (!stop) setExpired(true);
+        return;
+      }
       if (!res.ok) return;
       const body = (await res.json()) as { notifications?: Note[] };
-      if (!stop) setNotes(body.notifications ?? []);
+      if (!stop) {
+        setExpired(false);
+        setReady(true);
+        setNotes(body.notifications ?? []);
+      }
     };
     void pull();
     const timer = setInterval(() => void pull(), 3000);
+    const clock = setInterval(() => setNow(Date.now()), 30_000);
     return () => {
       stop = true;
       clearInterval(timer);
+      clearInterval(clock);
     };
   }, []);
 
+  const unread = notes.filter((note) => note.readAt === null).length;
+  const shown = visibleNotes(notes, filter);
+
   return (
-    <main data-testid="admin-notifications" style={{ padding: '1.5rem 2rem', color: 'var(--text)' }}>
-      <header style={{ display: 'flex', gap: '1.5rem', alignItems: 'center', margin: '0 0 1rem' }}>
-        <h1 id="admin-pedidos-title" style={{ margin: 0 }}>Pedidos</h1>
-        <a href="/console" style={{ minHeight: 44, minWidth: 44, display: 'inline-flex', alignItems: 'center' }}>
-          Consola
-        </a>
-        <a href="/usdc" style={{ minHeight: 44, minWidth: 44, display: 'inline-flex', alignItems: 'center' }}>
-          Moneda de prueba
-        </a>
-      </header>
-      <div data-testid="admin-notifications-scroll" style={{ overflowY: 'auto', maxHeight: 'calc(100dvh - 8rem)' }}>
-        <table
-          style={{ width: '100%', borderCollapse: 'separate', borderSpacing: '0 8px' }}
-          aria-labelledby="admin-pedidos-title"
-        >
-          <thead>
-            <tr>
-              <th scope="col" style={HEAD}>Estado</th>
-              <th scope="col" style={HEAD}>Pedido</th>
-              <th scope="col" style={HEAD}>Cliente</th>
-              <th scope="col" style={HEAD}>Hora</th>
-              <th scope="col" style={HEAD}>Listo</th>
-            </tr>
-          </thead>
-          <tbody>
-            {notes.map((note) => {
-              const border = statusBorder(note.readAt);
-              return (
-                <tr key={note.id} data-testid="admin-notification" style={{ border }}>
-                  <td style={cellEdges(border, 'start')}>
-                    {note.orderId ? <a href={`/orders/${note.orderId}`}>{note.body}</a> : <span>{note.body}</span>}
-                  </td>
-                  <td
-                    data-testid="admin-notification-order"
-                    style={{ ...cellEdges(border, 'middle'), overflowWrap: 'anywhere' }}
-                  >
-                    {note.orderId}
-                  </td>
-                  <td data-testid="admin-notification-client" style={cellEdges(border, 'middle')}>
-                    {note.buyer ? note.buyer : null}
-                  </td>
-                  <td style={cellEdges(border, 'middle')}>
-                    <time data-testid="admin-notification-time" dateTime={note.createdAt}>
-                      {noteTime(note.createdAt)}
-                    </time>
-                  </td>
-                  <td style={cellEdges(border, 'end')}>
-                    <button
-                      type="button"
-                      data-testid="admin-notification-read"
-                      style={{ minHeight: 44, minWidth: 44 }}
-                      aria-pressed={note.readAt !== null}
-                      onClick={() => {
-                        if (note.readAt !== null) return;
-                        void fetch(`/api/admin/notifications/${note.id}/read`, {
-                          method: 'POST',
-                          headers: { 'x-csrf-token': csrf },
-                        })
-                          .then((res) => {
-                            if (!res.ok) return;
-                            setNotes((current) =>
-                              current.map((row) =>
-                                row.id === note.id ? { ...row, readAt: new Date().toISOString() } : row,
-                              ),
-                            );
-                          })
-                          .catch(() => undefined);
-                      }}
-                    >
-                      Listo
-                    </button>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+    <main data-testid="admin-notifications" className={styles.page}>
+      <AdminHeader current="pedidos" />
+      <div className={styles.pageHead}>
+        <h1 id="admin-pedidos-title">Pedidos</h1>
+        <span className={styles.muted}>{unread} sin atender</span>
       </div>
+      {expired ? (
+        <p role="alert" className={styles.deskWrap}>
+          Tu sesión de operador venció. Volvé a entrar.
+        </p>
+      ) : (
+        <>
+          <div className={styles.filters}>
+            <button
+              type="button"
+              className={styles.filter}
+              data-testid="admin-filter-open"
+              aria-pressed={filter === 'open'}
+              onClick={() => setFilter('open')}
+            >
+              Sin atender
+            </button>
+            <button
+              type="button"
+              className={styles.filter}
+              data-testid="admin-filter-all"
+              aria-pressed={filter === 'all'}
+              onClick={() => setFilter('all')}
+            >
+              Todos
+            </button>
+          </div>
+          <div data-testid="admin-notifications-scroll" className={styles.deskWrap} style={{ overflowY: 'auto', maxHeight: 'calc(100dvh - 8rem)' }}>
+            {ready && shown.length === 0 ? (
+              <p>{filter === 'open' ? 'No hay pedidos para atender.' : 'Todavía no hay pedidos.'}</p>
+            ) : null}
+            <div className={styles.deskCard}>
+              <table
+                className={styles.deskTable}
+                style={{ width: '100%', borderCollapse: 'separate', borderSpacing: '0 8px' }}
+                aria-labelledby="admin-pedidos-title"
+              >
+                <thead>
+                  <tr>
+                    <th scope="col" style={HEAD}>Estado</th>
+                    <th scope="col" style={HEAD}>Pedido</th>
+                    <th scope="col" style={HEAD}>Cliente</th>
+                    <th scope="col" style={HEAD}>Hora</th>
+                    <th scope="col" style={HEAD}>Listo</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((note) => {
+                    const border = statusBorder(note.readAt);
+                    const chip = noteKindChip(note.kind);
+                    const when = new Date(note.createdAt).getTime();
+                    return (
+                      <tr key={note.id} data-testid="admin-notification" style={{ border }}>
+                        <td style={cellEdges(border, 'start')}>
+                          {note.orderId ? <a href={`/orders/${note.orderId}`}>{note.body}</a> : <span>{note.body}</span>}
+                          <span className={`${styles.chip} ${toneClass(chip.tone)} ${styles.kind}`}>{chip.word}</span>
+                        </td>
+                        <td
+                          data-testid="admin-notification-order"
+                          style={{ ...cellEdges(border, 'middle'), overflowWrap: 'anywhere' }}
+                        >
+                          {note.orderId ? (
+                            <>
+                              <span title={note.orderId}>{shortOrderId(note.orderId)}</span>
+                              <button
+                                type="button"
+                                className={styles.copy}
+                                onClick={() => {
+                                  const id = note.orderId;
+                                  if (!id) return;
+                                  void navigator.clipboard.writeText(id).then(() => {
+                                    setCopied(note.id);
+                                    window.setTimeout(() => setCopied((current) => (current === note.id ? null : current)), 2000);
+                                  });
+                                }}
+                              >
+                                {copied === note.id ? 'Copiado' : 'Copiar'}
+                              </button>
+                            </>
+                          ) : null}
+                        </td>
+                        <td data-testid="admin-notification-client" style={cellEdges(border, 'middle')}>
+                          {note.buyer ? (
+                            <span title={note.buyer}>{shortWallet(note.buyer)}</span>
+                          ) : (
+                            <span aria-label="Sin cliente">—</span>
+                          )}
+                        </td>
+                        <td style={cellEdges(border, 'middle')}>
+                          <time data-testid="admin-notification-time" dateTime={note.createdAt}>
+                            {noteTime(note.createdAt)}
+                          </time>
+                          {Number.isNaN(when) ? null : <span className={styles.muted}> {relativeAge(when, now)}</span>}
+                        </td>
+                        <td style={cellEdges(border, 'end')}>
+                          <button
+                            type="button"
+                            data-testid="admin-notification-read"
+                            style={{ minHeight: 44, minWidth: 44 }}
+                            aria-pressed={note.readAt !== null}
+                            onClick={() => {
+                              if (note.readAt !== null) return;
+                              void fetch(`/api/admin/notifications/${note.id}/read`, {
+                                method: 'POST',
+                                headers: { 'x-csrf-token': csrf },
+                              })
+                                .then((res) => {
+                                  if (!res.ok) return;
+                                  setNotes((current) =>
+                                    current.map((row) =>
+                                      row.id === note.id ? { ...row, readAt: new Date().toISOString() } : row,
+                                    ),
+                                  );
+                                })
+                                .catch(() => undefined);
+                            }}
+                          >
+                            Listo
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
     </main>
   );
 }
