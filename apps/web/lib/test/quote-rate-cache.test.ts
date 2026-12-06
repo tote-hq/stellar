@@ -13,10 +13,14 @@ const HOUR = 60 * MIN;
 const SEEDED = 1584.179019465;
 const REFRESHED = 1601.5;
 
-const belo = (compra: number) => [
-  { exchange: 'belo', moneda: 'ARS', monedaBase: 'USD', criptomoneda: null, criptomonedaBase: 'USDT', compra: 1581, venta: 1561 },
-  { exchange: 'belo', moneda: 'ARS', monedaBase: 'USD', criptomoneda: null, criptomonedaBase: 'USDC', compra, venta: compra - 25 },
-];
+const cripto = (compra: number) => ({
+  moneda: 'USD',
+  casa: 'cripto',
+  nombre: 'Cripto',
+  compra,
+  venta: compra + 8.9,
+  fechaActualizacion: '2026-12-04T21:00:00.000Z',
+});
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -45,7 +49,7 @@ describe('quoteRate when the feed fails', () => {
   });
 
   it('caches a good answer', async () => {
-    const ok = feed(async () => json(belo(SEEDED)));
+    const ok = feed(async () => json(cripto(SEEDED)));
     const r = await quoteRate({ fetchImpl: ok.fetchImpl, now: T0 });
     assert.equal(r.arsPerUsd, SEEDED);
     assert.equal(r.source, RATE_LABEL);
@@ -81,8 +85,8 @@ describe('quoteRate when the feed fails', () => {
     assert.equal(offline.calls.length, 1);
   });
 
-  it('past the TTL, a body with no usable belo USDC row returns the cached rate', async () => {
-    for (const body of [[], { error: 'nope' }, belo(1)]) {
+  it('past the TTL, a body with no usable cripto compra returns the cached rate', async () => {
+    for (const body of [[], { error: 'nope' }, cripto(1)]) {
       const bad = feed(async () => json(body));
       const r = await quoteRate({ fetchImpl: bad.fetchImpl, now: T0 + 48 * HOUR });
       assert.equal(r.arsPerUsd, SEEDED, JSON.stringify(body));
@@ -91,7 +95,7 @@ describe('quoteRate when the feed fails', () => {
   });
 
   it('a fallback does not make the old rate fresh again', async () => {
-    const ok = feed(async () => json(belo(REFRESHED)));
+    const ok = feed(async () => json(cripto(REFRESHED)));
     const r = await quoteRate({ fetchImpl: ok.fetchImpl, now: T0 + 48 * HOUR + MIN });
     assert.equal(ok.calls.length, 1);
     assert.equal(r.arsPerUsd, REFRESHED);

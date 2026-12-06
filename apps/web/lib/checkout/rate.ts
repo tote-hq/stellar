@@ -1,14 +1,13 @@
 /**
- * Pesos per USDC for the escrow quote: belo's USDC `compra` from dolarapi.
+ * Pesos per USDC for the escrow quote: dolarapi's dólar cripto `compra`.
  *
- * Why this rate and not a reference one: the shopper pays in USDC and the
- * basket is bought in pesos, so the number that matters is what an
- * Argentine exchange quotes for USDC, not the official or blue dollar.
+ * The shopper pays in USDC and the basket is priced in pesos, so the quote
+ * uses this cripto dollar, not the official rate.
  *
- * `compra` is the higher of belo's two quotes. Dividing pesos by it gives the
- * shopper the smaller USDC amount; turning that USDC back into pesos happens
- * at `venta`, so the treasury absorbs the spread (about 1.6% when this was
- * written). That is a product choice, not an oversight.
+ * The live payload is one object, not a list of exchange rows:
+ * `moneda`, `casa`, `nombre`, `compra`, `venta`, `fechaActualizacion`.
+ * The number locked against is `compra`. The other fields identify the
+ * quote; they are not a second rate.
  *
  * No fallback to another source. A quote at a different exchange's rate is a
  * different price, and the shopper is about to lock money against it, so a
@@ -18,8 +17,8 @@
  */
 import { RATE_MIN, RATE_MAX } from '@changuito/mcp/fx';
 
-export const RATE_SOURCE = 'https://dolarapi.com/v1/exchanges/monedas/usd/ars';
-export const RATE_LABEL = 'belo · USDC';
+export const RATE_SOURCE = 'https://dolarapi.com/v1/dolares/cripto';
+export const RATE_LABEL = 'cripto · USD';
 const TTL_MS = 5 * 60_000;
 
 export interface QuoteRate {
@@ -28,17 +27,22 @@ export interface QuoteRate {
   fetchedAt: number;
 }
 
-interface Row {
-  exchange?: string;
-  criptomonedaBase?: string | null;
+/** dolarapi `GET /v1/dolares/cripto`. */
+interface CriptoQuote {
+  moneda?: string;
+  casa?: string;
+  nombre?: string;
   compra?: number | null;
+  venta?: number | null;
+  fechaActualizacion?: string;
 }
 
-/** The first belo row quoting USDC, by its `compra`. Undefined when absent or absurd. */
-export function pickBeloUsdc(rows: unknown): number | undefined {
-  if (!Array.isArray(rows)) return undefined;
-  const row = (rows as Row[]).find((r) => r?.exchange === 'belo' && r?.criptomonedaBase === 'USDC');
-  const rate = row?.compra;
+/** `compra` from a dólar cripto quote. Undefined when the shape or the number is unusable. */
+export function pickCriptoCompra(body: unknown): number | undefined {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return undefined;
+  const row = body as CriptoQuote;
+  if (row.moneda !== 'USD' || row.casa !== 'cripto') return undefined;
+  const rate = row.compra;
   return typeof rate === 'number' && Number.isFinite(rate) && rate >= RATE_MIN && rate <= RATE_MAX ? rate : undefined;
 }
 
@@ -53,8 +57,8 @@ export async function quoteRate(opts: { override?: number; fetchImpl?: typeof fe
   try {
     const res = await (opts.fetchImpl ?? fetch)(RATE_SOURCE, { headers: { accept: 'application/json' } });
     if (!res.ok) throw new Error(`dolarapi answered ${res.status}`);
-    const rate = pickBeloUsdc(await res.json());
-    if (rate === undefined) throw new Error('dolarapi has no usable belo USDC quote');
+    const rate = pickCriptoCompra(await res.json());
+    if (rate === undefined) throw new Error('dolarapi has no usable cripto quote');
     cached = { arsPerUsd: rate, source: RATE_LABEL, fetchedAt: now };
     return cached;
   } catch (err) {

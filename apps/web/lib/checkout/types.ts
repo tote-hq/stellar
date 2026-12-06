@@ -17,7 +17,7 @@ export interface QuoteResponse {
   amountDisplay: string;
   basketHash: string;
   timeoutSecs: number;
-  /** Pesos per USDC, and where it came from (belo · USDC, or the ARS_PER_USD override). */
+  /** Pesos per USDC, and where it came from (cripto · USD, or the ARS_PER_USD override). */
   arsPerUsd: number;
   rateSource: string;
   /** Goods, envío and their sum, in centavos. The USDC amount is the sum at `arsPerUsd`. */
