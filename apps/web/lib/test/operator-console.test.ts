@@ -472,6 +472,25 @@ describe('operator console', () => {
     assert.match(notes[0]?.body ?? '', /código SMS/);
   });
 
+  it('OC-09 returns lockedAt on a busy account and no code, ticket or viewer URL', async () => {
+    const orderId = '99'.repeat(32);
+    await seedBusy('coto-1', orderId, job('job-lock', {
+      challenge: { id: 'ch-lock', kind: 'otp', audience: 'operator', expires_at: 900, label: 'Código' },
+    }));
+    const running = jobs.get('job-lock');
+    (running?.challenge as { code?: string; ticket?: string; viewerUrl?: string }).code = CODE;
+    (running?.challenge as { ticket?: string }).ticket = TICKET;
+    (running?.challenge as { viewerUrl?: string }).viewerUrl = `https://viewer.example/${TICKET}`;
+    const res = await getChallenges(authed('/api/admin/challenges'));
+    const body = await res.json();
+    const row = (body.accounts as { id: string; lockedAt: number | null }[]).find((item) => item.id === 'coto-1');
+    assert.equal(typeof row?.lockedAt, 'number');
+    const text = JSON.stringify(body);
+    assert.equal(text.includes(CODE), false);
+    assert.equal(text.includes(TICKET), false);
+    assert.equal(text.includes('viewer'), false);
+  });
+
   it('opens the console document on the admin host', async () => {
     const { decideAdmin } = await import('../admin/gate.ts');
     const { signAdminCookie } = await import('../admin/cookie.ts');

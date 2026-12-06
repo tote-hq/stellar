@@ -8,6 +8,19 @@
 import type { CheckoutCaps } from '../config.ts';
 import { spendDay, type PoolAccount } from '../checkout/operator-pool.ts';
 
+export {
+  accountDetail,
+  accountName,
+  accountStatusTone,
+  accountStatusWord,
+  chainLabel,
+  challengeTitle,
+  expiryText,
+  modeChipText,
+  orderRows,
+  shortOrderId,
+} from './operator-desk.ts';
+
 const OPERATOR_KINDS = ['otp', 'bank_push', 'captcha', 'card', 'unknown'] as const;
 
 export type OperatorChallengeKind = (typeof OPERATOR_KINDS)[number];
@@ -28,6 +41,9 @@ export interface AccountPanelRow {
   chain: 'dia' | 'coto';
   status: PoolAccount['status'];
   currentOrder: string | null;
+  lockedAt: number | null;
+  /** Reason code. The console maps it to a sentence and never prints it. */
+  pausedReason: string | null;
 }
 
 export interface ChainCaps {
@@ -97,6 +113,8 @@ export function accountsPanel(rows: readonly PoolAccount[]): AccountPanelRow[] {
     chain: row.chain,
     status: row.status,
     currentOrder: row.currentOrder,
+    lockedAt: row.lockedAt,
+    pausedReason: row.pausedReason,
   }));
 }
 

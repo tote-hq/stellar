@@ -91,7 +91,7 @@ export default defineConfig({
     },
     {
       name: 'checkout',
-      testMatch: /app-frame-checkout\.spec\.ts|checkout-mode-screens\.spec\.ts|operator-console\.spec\.ts/,
+      testMatch: /app-frame-checkout\.spec\.ts|checkout-mode-screens\.spec\.ts|operator-console\.spec\.ts|admin-pages\.spec\.ts/,
       use: {
         ...devices['Desktop Chrome'],
         baseURL: checkoutBaseURL,
