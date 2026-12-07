@@ -185,4 +185,62 @@ describe('coto real start', () => {
       console.error = previous;
     }
   });
+
+  it('a throw outside the sandbox catch logs the error name and message and returns JSON', async () => {
+    const { POST } = await import('../../app/api/checkout/start/route.ts');
+    const { __setCotoRealStartForTests } = await import('../checkout/coto-real-start.ts');
+    const { __setConfigForTests } = await import('../config.ts');
+    const { __setCotoAdmitForTests } = await import('../checkout/coto-admit.ts');
+    const { mintUserToken, USER_COOKIE, sessionSecret } = await import('../login-gate.ts');
+    const logs: unknown[][] = [];
+    const previous = console.error;
+    console.error = (...args: unknown[]) => {
+      logs.push(args);
+    };
+    const thrown = new Error('malformed array literal: "coto-1"');
+    thrown.name = 'PostgresError';
+    const orderId = 'b2'.repeat(32);
+    try {
+      __setConfigForTests({ checkout: { coto: { mode: 'operator' } } });
+      __setCotoAdmitForTests({ flags: async () => true });
+      __setCotoRealStartForTests({
+        readOrder: async () => {
+          throw thrown;
+        },
+      });
+      const rec = record();
+      rec.orderId = orderId;
+      rec.lines = [{ name: SENTINEL, skuId: 'sku-1', quantity: 1, lineTotal: '247400' }];
+      await checkoutStore().set(rec);
+      const token = await mintUserToken(BUYER, sessionSecret());
+      const res = await POST(new Request('https://app.changuito.me/api/checkout/start', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: `${USER_COOKIE}=${encodeURIComponent(token)}`,
+        },
+        body: JSON.stringify({
+          orderId,
+          openSig: SENTINEL,
+          dia: { email: 'a@b.co', password: SENTINEL, dni: '30123456' },
+        }),
+      }));
+      assert.equal(res.status, 500);
+      assert.equal(res.headers.get('content-type')?.includes('application/json'), true);
+      const body = await res.json() as { error?: string };
+      assert.deepEqual(logs, [['[checkout/start]', 'PostgresError', 'malformed array literal: "coto-1"']]);
+      const shopper = JSON.stringify(body);
+      assert.equal(shopper.includes(SENTINEL), false);
+      assert.equal(shopper.includes('30123456'), false);
+      assert.equal(shopper.includes('malformed array literal'), false);
+      assert.equal(shopper.includes('PostgresError'), false);
+      assert.equal(shopper.includes('at '), false);
+      assert.equal(body.error, 'No pudimos arrancar la compra.');
+    } finally {
+      console.error = previous;
+      __setCotoRealStartForTests(null);
+      __setConfigForTests(null);
+      __setCotoAdmitForTests({ flags: null });
+    }
+  });
 });

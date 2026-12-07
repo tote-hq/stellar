@@ -59,6 +59,24 @@ export function __setCheckoutStartForTests(next: {
 }
 
 export async function POST(req: Request): Promise<Response> {
+  try {
+    return await postStart(req);
+  } catch (err) {
+    // A throw outside launchCotoJob used to be an empty 500. The log is the
+    // error name and the message. The shopper JSON is one sentence.
+    if (err instanceof Error) {
+      console.error('[checkout/start]', err.name, err.message.replace(/[\r\n]+/g, ' '));
+    } else {
+      console.error('[checkout/start]', 'start failed');
+    }
+    return Response.json(
+      { error: 'No pudimos arrancar la compra.' },
+      { status: 500, headers: { 'cache-control': 'no-store' } },
+    );
+  }
+}
+
+async function postStart(req: Request): Promise<Response> {
   const user = await readSessionUser(req);
   if (!user.ok && user.mismatch) return sessionMismatchResponse(req);
   if (!user.ok) return Response.json({ error: 'Iniciá sesión para pagar.' }, { status: 401 });
