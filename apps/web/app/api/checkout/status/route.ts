@@ -32,7 +32,7 @@ import { readOrder, refundOrder, settleOrder } from '../../../../lib/checkout/es
 import { refundReason } from '../../../../lib/checkout/failure.ts';
 import { checkoutAlert, operatorUnknownAlert, resolverFailureCode, resolverLogLine } from '../../../../lib/checkout/resolver-alert.ts';
 import { advanceQueuedOperator, applyOperatorRelease } from '../../../../lib/checkout/coto-real-start.ts';
-import { pause, queuePosition, releaseAllowed } from '../../../../lib/checkout/operator-pool.ts';
+import { finishFromRecord, logOperatorRelease, pause, queuePosition, readAccount, releaseAllowed, sweepStale } from '../../../../lib/checkout/operator-pool.ts';
 import { checkoutConfig, getConfig } from '../../../../lib/config.ts';
 import { readJob } from '../../../../lib/checkout/sandbox.ts';
 import { checkoutStore, type CheckoutRecord } from '../../../../lib/checkout/store.ts';
@@ -106,6 +106,32 @@ function reply(
   return Response.json(res, { headers: { 'cache-control': 'no-store' } });
 }
 
+function queuedOperator(rec: CheckoutRecord): boolean {
+  if (!rec.operatorQueuedAt) return false;
+  if (cotoRealRecord(rec)) return true;
+  return rec.fulfillmentMode?.mode === 'operator' && (rec.retailer === 'dia' || rec.retailer === 'coto');
+}
+
+/**
+ * Release an account from a record that already names the outcome.
+ * A row that is not busy with this order is left alone, so a second poll is safe.
+ * `kind` is omitted on the path that already finished from the job.
+ */
+async function releaseRecorded(
+  rec: CheckoutRecord,
+  finish: { outcome: string; charged: number },
+  kind: 'from_record' | 'order_closed' | null,
+): Promise<void> {
+  const accountId = rec.operatorAccountId;
+  if (!accountId) return;
+  const before = await readAccount(accountId);
+  if (!before || before.status !== 'busy' || before.currentOrder !== rec.orderId) return;
+  const caps = checkoutConfig(await getConfig(), process.env);
+  const daily = rec.retailer === 'dia' ? caps.caps.dia.daily_centavos : caps.caps.coto.daily_centavos;
+  await applyOperatorRelease(accountId, rec.orderId, finish.outcome, finish.charged, { dailyCentavos: daily });
+  if (kind) logOperatorRelease(kind, accountId, rec.orderId);
+}
+
 /** Log an alert once per order, the first poll that sees it. No PII: lib/checkout/resolver-alert.ts. */
 function noteAlert(rec: CheckoutRecord): void {
   const alert = checkoutAlert(rec, Date.now());
@@ -142,7 +168,18 @@ export async function GET(req: Request): Promise<Response> {
     return Response.json(manualStatus(current), { headers: { 'cache-control': 'no-store' } });
   }
 
-  if (rec.outcome) return reply(rec, rec.outcome === 'settled' ? 'done' : 'refunded');
+  if (rec.outcome) {
+    const fromRecord = finishFromRecord(rec);
+    if (fromRecord) await releaseRecorded(rec, fromRecord, 'from_record');
+    return reply(rec, rec.outcome === 'settled' ? 'done' : 'refunded');
+  }
+  if (!rec.jobId && queuedOperator(rec)) {
+    try {
+      await sweepStale();
+    } catch (err) {
+      console.error('[checkout/status] sweep', err instanceof Error ? err.name : 'sweep');
+    }
+  }
   if (!rec.jobId && cotoRealRecord(rec) && rec.operatorQueuedAt) {
     return advanceQueuedOperator(rec);
   }
@@ -351,6 +388,11 @@ export async function GET(req: Request): Promise<Response> {
     finished = 'refund';
     rec.error = rec.error ?? 'El pedido venció; el USDC vuelve a tu billetera.';
   }
+  // The sandbox can lose the job after another isolate already closed the escrow.
+  // The chain status is the record; an unknown payment stays locked.
+  if (!finished && rec.payment !== 'unknown' && order && order.status !== 'open') {
+    finished = order.status === 'settled' ? 'settle' : 'refund';
+  }
 
   if (!finished || closing.has(orderId)) {
     noteAlert(rec);
@@ -395,15 +437,25 @@ export async function GET(req: Request): Promise<Response> {
       rec.outcome = order.status === 'settled' ? 'settled' : 'refunded';
     }
     await store.set(rec);
-    if (operatorFinish && rec.operatorAccountId) {
-      const caps = checkoutConfig(await getConfig(), process.env);
-      const daily = rec.retailer === 'dia' ? caps.caps.dia.daily_centavos : caps.caps.coto.daily_centavos;
-      await applyOperatorRelease(rec.operatorAccountId, rec.orderId, operatorFinish.outcome, operatorFinish.charged, {
-        dailyCentavos: daily,
-      });
-    }
+    const finish = operatorFinish ?? finishFromRecord(rec);
+    if (finish) await releaseRecorded(rec, finish, operatorFinish ? null : 'from_record');
     return reply(rec, rec.outcome === 'settled' ? 'done' : 'refunded');
   } catch (err) {
+    let closed: Awaited<ReturnType<typeof readOrder>> = null;
+    try {
+      closed = await readOrder(orderId);
+    } catch (readErr) {
+      console.error('[checkout/status] escrow', readErr instanceof Error ? readErr.name : 'read');
+    }
+    // OrderClosed (#5) from a racing poll: the escrow is already closed. That is
+    // not a close failure, and the account still has to leave this order.
+    if (closed && closed.status !== 'open') {
+      rec.outcome = closed.status === 'settled' ? 'settled' : 'refunded';
+      await store.set(rec);
+      const finish = operatorFinish ?? finishFromRecord(rec);
+      if (finish) await releaseRecorded(rec, finish, 'order_closed');
+      return reply(rec, rec.outcome === 'settled' ? 'done' : 'refunded');
+    }
     rec.closeFailures = (rec.closeFailures ?? 0) + 1;
     console.error('[checkout/status]', JSON.stringify(resolverLogLine('resolver_close_failed', orderId, resolverFailureCode(err), rec.closeFailures)));
     noteAlert(rec);

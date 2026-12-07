@@ -34,6 +34,8 @@ const escrow = {
   order: null as OrderAccount | null,
   settles: [] as { order: OrderAccount; receipt: string }[],
   refunds: [] as OrderAccount[],
+  refundError: null as Error | null,
+  orderAfterRefundError: null as OrderAccount | null,
 };
 
 const jobs = new Map<string, SandboxJob>();
@@ -48,6 +50,12 @@ mock.module(new URL('../checkout/escrow-server.ts', import.meta.url).href, {
       return SETTLE_TX;
     },
     async refundOrder(order: OrderAccount) {
+      if (escrow.refundError) {
+        const error = escrow.refundError;
+        escrow.refundError = null;
+        if (escrow.orderAfterRefundError) escrow.order = escrow.orderAfterRefundError;
+        throw error;
+      }
       escrow.refunds.push(order);
       return REFUND_TX;
     },
@@ -281,7 +289,11 @@ describe('GET /api/checkout/status closes the escrow', () => {
     escrow.order = null;
     escrow.settles = [];
     escrow.refunds = [];
+    escrow.refundError = null;
+    escrow.orderAfterRefundError = null;
     jobs.clear();
+    const pool = await import('../checkout/operator-pool.ts');
+    pool.__resetOperatorPoolForTests();
     // A stored outcome is terminal, so a fresh record cannot wipe the last
     // test's settle. Drop the row, then write the one this test starts from.
     (globalThis as { __chgCheckouts?: Map<string, CheckoutRecord> }).__chgCheckouts?.delete(ORDER);
@@ -448,5 +460,130 @@ describe('GET /api/checkout/status closes the escrow', () => {
     assert.equal(encoded.includes('secret-ticket'), false);
     assert.equal(encoded.includes('sandbox.example'), false);
     assert.equal(encoded.includes('captcha-field'), false);
+  });
+
+  async function seedBusy(orderId: string): Promise<void> {
+    const pool = await import('../checkout/operator-pool.ts');
+    pool.__seedOperatorAccountForTests({
+      id: 'coto-1',
+      chain: 'coto',
+      status: 'busy',
+      currentOrder: orderId,
+      pausedReason: null,
+      lockedAt: Date.now(),
+      spentOn: null,
+      spentCentavos: 0,
+    });
+  }
+
+  it('frees the account when the job is lost and the escrow is already refunded', async () => {
+    escrow.order = openOrder({ status: 'refunded' });
+    await seedBusy(ORDER);
+    await store.set(record({
+      operatorAccountId: 'coto-1',
+      fulfillmentMode: { mode: 'operator' },
+      retailer: 'coto',
+    }));
+
+    const res = await poll();
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).stage, 'refunded');
+    const pool = await import('../checkout/operator-pool.ts');
+    const row = await pool.readAccount('coto-1');
+    assert.equal(row?.status, 'free');
+    assert.equal(row?.currentOrder, null);
+    assert.equal((await store.get(ORDER))?.closeFailures, undefined);
+  });
+
+  it('treats a racing OrderClosed as a closed escrow and frees the account', async () => {
+    escrow.order = openOrder();
+    escrow.refundError = new Error('Error(Contract, #5)');
+    escrow.orderAfterRefundError = openOrder({ status: 'refunded' });
+    jobs.set('job-1', {
+      job_id: 'job-1',
+      status: 'failed',
+      phase: 'payment',
+      result: {
+        reached_payment: true,
+        payment: 'declined',
+        items_added: 1,
+      },
+    });
+    await seedBusy(ORDER);
+    await store.set(record({
+      operatorAccountId: 'coto-1',
+      fulfillmentMode: { mode: 'operator' },
+    }));
+
+    const res = await poll();
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).stage, 'refunded');
+    const saved = await store.get(ORDER);
+    assert.equal(saved?.closeFailures, undefined);
+    const pool = await import('../checkout/operator-pool.ts');
+    const row = await pool.readAccount('coto-1');
+    assert.equal(row?.status, 'free');
+    assert.equal(row?.currentOrder, null);
+  });
+
+  it('counts a close failure when the escrow is still open after the refund throws', async () => {
+    escrow.order = openOrder();
+    escrow.refundError = new Error('Error(Contract, #5)');
+    jobs.set('job-1', {
+      job_id: 'job-1',
+      status: 'failed',
+      phase: 'payment',
+      result: {
+        reached_payment: true,
+        payment: 'declined',
+        items_added: 1,
+      },
+    });
+    await seedBusy(ORDER);
+    await store.set(record({
+      operatorAccountId: 'coto-1',
+      fulfillmentMode: { mode: 'operator' },
+    }));
+
+    const res = await poll();
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).stage, 'shopping');
+    assert.equal((await store.get(ORDER))?.closeFailures, 1);
+    const pool = await import('../checkout/operator-pool.ts');
+    const row = await pool.readAccount('coto-1');
+    assert.equal(row?.status, 'busy');
+    assert.equal(row?.currentOrder, ORDER);
+  });
+
+  it('does not free an account when the payment is unknown', async () => {
+    await seedBusy(ORDER);
+    await store.set(record({
+      outcome: 'refunded',
+      payment: 'unknown',
+      operatorAccountId: 'coto-1',
+      fulfillmentMode: { mode: 'operator' },
+    }));
+
+    const closed = await poll();
+    assert.equal(closed.status, 200);
+    assert.equal((await closed.json()).stage, 'refunded');
+    const pool = await import('../checkout/operator-pool.ts');
+    assert.equal((await pool.readAccount('coto-1'))?.status, 'busy');
+
+    pool.__resetOperatorPoolForTests();
+    await seedBusy(ORDER);
+    escrow.order = openOrder({ status: 'refunded' });
+    jobs.clear();
+    (globalThis as { __chgCheckouts?: Map<string, CheckoutRecord> }).__chgCheckouts?.delete(ORDER);
+    await store.set(record({
+      payment: 'unknown',
+      operatorAccountId: 'coto-1',
+      fulfillmentMode: { mode: 'operator' },
+    }));
+
+    const lost = await poll();
+    assert.equal(lost.status, 200);
+    assert.equal((await pool.readAccount('coto-1'))?.status, 'busy');
+    assert.equal((await pool.readAccount('coto-1'))?.currentOrder, ORDER);
   });
 });

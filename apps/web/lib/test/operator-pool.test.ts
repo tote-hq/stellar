@@ -43,9 +43,11 @@ const {
   __seedOperatorAccountForTests,
   __useSqlPoolForTests,
   acquire,
+  finishFromRecord,
   queuePosition,
   readAccount,
   spendDay,
+  sweepStale,
 } = await import('../checkout/operator-pool.ts');
 const { __setConfigForTests } = await import('../config.ts');
 const { __setCotoAdmitForTests } = await import('../checkout/coto-admit.ts');
@@ -518,5 +520,99 @@ describe('operator pool', { concurrency: 1 }, () => {
     assert.ok(free);
     assert.equal(free.values.includes(marker), true);
     assert.equal(free.values.some((value) => Array.isArray(value)), false);
+  });
+
+  it('finishFromRecord reads a closed checkout and skips an unknown payment', () => {
+    assert.deepEqual(
+      finishFromRecord(record({
+        orderId: 'order-finish-refunded',
+        operatorAccountId: 'coto-1',
+        outcome: 'refunded',
+        payment: 'not_attempted',
+      })),
+      { outcome: 'not_attempted', charged: 0 },
+    );
+    assert.deepEqual(
+      finishFromRecord(record({
+        orderId: 'order-finish-settled',
+        operatorAccountId: 'coto-1',
+        outcome: 'settled',
+        payment: 'placed',
+        chargedTotalCentavos: 247400,
+      })),
+      { outcome: 'placed', charged: 247400 },
+    );
+    assert.equal(
+      finishFromRecord(record({
+        orderId: 'order-finish-unknown',
+        operatorAccountId: 'coto-1',
+        outcome: 'refunded',
+        payment: 'unknown',
+      })),
+      null,
+    );
+    assert.equal(
+      finishFromRecord(record({
+        orderId: 'order-finish-open',
+        operatorAccountId: 'coto-1',
+        payment: 'not_attempted',
+      })),
+      null,
+    );
+    assert.equal(
+      finishFromRecord(record({
+        orderId: 'order-finish-no-account',
+        outcome: 'refunded',
+        payment: 'not_attempted',
+      })),
+      null,
+    );
+  });
+
+  it('sweepStale frees a 156 minute lock, keeps a 149 minute lock, and promotes the queue', async () => {
+    const now = Date.now();
+    const holder = 'order-stale-holder';
+    const waiting = 'order-stale-next';
+    __seedOperatorAccountForTests(account({
+      id: 'coto-1',
+      status: 'busy',
+      currentOrder: holder,
+      lockedAt: now - 156 * 60 * 1000,
+    }));
+    __seedOperatorAccountForTests(account({
+      id: 'coto-2',
+      status: 'busy',
+      currentOrder: 'order-fresh',
+      lockedAt: now - 149 * 60 * 1000,
+    }));
+    __seedOperatorAccountForTests(account({
+      id: 'coto-3',
+      status: 'paused',
+      pausedReason: 'captcha',
+      lockedAt: now - 200 * 60 * 1000,
+    }));
+    __seedOperatorAccountForTests(account({ id: 'coto-4', status: 'free' }));
+    const queued = await acquire('coto', waiting, {
+      reportedIds: ['coto-1', 'coto-2'],
+      now,
+      deadlineMs: now + 3_600_000,
+    });
+    assert.equal(queued.kind, 'queued');
+
+    const freed = await sweepStale(now);
+    assert.deepEqual(freed, ['coto-1']);
+
+    const promoted = await readAccount('coto-1');
+    assert.equal(promoted?.status, 'busy');
+    assert.equal(promoted?.currentOrder, waiting);
+    const kept = await readAccount('coto-2');
+    assert.equal(kept?.status, 'busy');
+    assert.equal(kept?.currentOrder, 'order-fresh');
+    const paused = await readAccount('coto-3');
+    assert.equal(paused?.status, 'paused');
+    assert.equal(paused?.currentOrder, null);
+    const free = await readAccount('coto-4');
+    assert.equal(free?.status, 'free');
+    assert.equal(free?.currentOrder, null);
   });
 });
