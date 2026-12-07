@@ -1,3 +1,6 @@
 {
-  "URLBlocklist": ["file://*", "chrome://*", "devtools://*", "view-source:*"]
+  "URLBlocklist": ["file://*", "chrome://*", "devtools://*", "view-source:*"],
+  "PasswordManagerEnabled": false,
+  "AutofillAddressEnabled": false,
+  "AutofillCreditCardEnabled": false
 }
