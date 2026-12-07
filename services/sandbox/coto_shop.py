@@ -1,0 +1,143 @@
+"""Coto product search, add check, and emptying the operator cart.
+
+A name becomes `/productos/<slug>`. The result row is chosen by the product
+name, and a line counts as added only when the cart API says so. Emptying
+removes one line at a time and never uses "Vaciar Carro".
+"""
+
+import asyncio
+import re
+import unicodedata
+from urllib.parse import urljoin
+
+from coto_api import api_get, parse_cart
+from coto_overlays import _normalize
+
+_ORIGIN = "https://www.coto.com.ar/"
+_CART_PAGE = "https://www.coto.com.ar/carrito"
+_RESULT = "constructor-result-item"
+_PRODUCT_LINK = 'a[href*="/_/R-"]'
+_DELETE = '[aria-label="Eliminar producto"]'
+_CONFIRM_DELETE = re.compile(r"^si, eliminar$", re.I)
+_RESULT_WAIT_MS = 10_000
+_POLL_S = 0.5
+_AFTER_DELETE_MS = 1500
+
+
+def search_url(name: str):
+    """The search-box URL for `name`, or None when the slug would be empty."""
+    folded = name.casefold()
+    stripped = "".join(
+        char
+        for char in unicodedata.normalize("NFKD", folded)
+        if unicodedata.category(char) != "Mn"
+    )
+    slug = re.sub(r"[^a-z0-9]+", "-", stripped).strip("-")
+    if not slug:
+        return None
+    return f"{_ORIGIN}productos/{slug}"
+
+
+async def _first_visible(locator):
+    try:
+        count = await locator.count()
+    except Exception:
+        return None
+    for index in range(count):
+        item = locator.nth(index)
+        try:
+            if await item.is_visible():
+                return item
+        except Exception:
+            continue
+    return None
+
+
+async def open_result(page, name) -> bool:
+    """Open the result whose name matches `name`. Never a different product."""
+    wanted = _normalize(name)
+    if not wanted:
+        return False
+    items = page.locator(_RESULT)
+    try:
+        await items.first.wait_for(state="visible", timeout=_RESULT_WAIT_MS)
+    except Exception:
+        return False
+    try:
+        count = await items.count()
+    except Exception:
+        return False
+    for index in range(count):
+        link = items.nth(index).locator(_PRODUCT_LINK)
+        try:
+            if await link.count() < 1:
+                continue
+            text = await link.first.inner_text()
+            href = await link.first.get_attribute("href")
+        except Exception:
+            continue
+        if _normalize(text) != wanted:
+            continue
+        if not isinstance(href, str) or not href.strip():
+            return False
+        absolute = urljoin(_ORIGIN, href.strip())
+        if not absolute.startswith(_ORIGIN):
+            return False
+        await page.goto(absolute, wait_until="domcontentloaded")
+        return True
+    return False
+
+
+async def line_added(page, name, *, wait_ms=5000):
+    """True when a cart line matches `name`. False when the wait runs out.
+
+    None when every cart read fails. `wait_ms=0` reads the cart once.
+    """
+    wanted = _normalize(name)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max(0, wait_ms) / 1000
+    saw = False
+    while True:
+        data = await api_get(page, "cart")
+        if data is not None:
+            saw = True
+            for line in parse_cart(data)["lines"]:
+                if _normalize(line.get("name")) == wanted:
+                    return True
+        if loop.time() >= deadline:
+            return None if not saw else False
+        remaining = deadline - loop.time()
+        await asyncio.sleep(min(_POLL_S, remaining))
+
+
+async def empty_cart(page, *, max_rounds=None) -> dict:
+    """Remove every line, then check the cart API. Never clicks Vaciar Carro."""
+    data = await api_get(page, "cart")
+    if data is None:
+        return {"needs_human": True, "reason": "cart_api_unavailable"}
+    count = parse_cart(data)["count"]
+    if count == 0:
+        return {"ok": True}
+    rounds = count + 2 if max_rounds is None else max_rounds
+    await page.goto(_CART_PAGE, wait_until="domcontentloaded")
+    for _ in range(max(0, rounds)):
+        delete = await _first_visible(
+            page.locator("shopping-cart-main").locator(_DELETE)
+        )
+        if delete is None:
+            break
+        await delete.click()
+        dialog = await _first_visible(page.locator("ngb-modal-window[role=dialog]"))
+        if dialog is not None:
+            confirm = await _first_visible(
+                dialog.get_by_role("button", name=_CONFIRM_DELETE)
+            )
+            if confirm is not None:
+                await confirm.click()
+        await page.wait_for_timeout(_AFTER_DELETE_MS)
+    again = await api_get(page, "cart")
+    if again is None:
+        return {"needs_human": True, "reason": "cart_api_unavailable"}
+    if parse_cart(again)["count"] == 0:
+        return {"ok": True}
+    return {"needs_human": True, "reason": "cart_not_empty"}
