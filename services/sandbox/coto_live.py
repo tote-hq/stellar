@@ -14,7 +14,7 @@ import time
 import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
-from urllib.parse import quote, urljoin
+from urllib.parse import urljoin
 
 from coto_api import (
     api_get,
@@ -23,9 +23,11 @@ from coto_api import (
     parse_delivery_options,
     selected_option,
 )
+from coto_caja import advance_to_cvv
 from coto_fields import PICKUP_LABEL
 from coto_overlays import _normalize, clear_overlays
 from coto_real import run_coto_real
+from coto_shop import empty_cart as _empty_operator_cart, line_added, open_result, search_url
 
 _COTO_PREFIX = "https://www.coto.com.ar/"
 _ADD_WAIT_MS = 10_000
@@ -35,7 +37,7 @@ LOGIN_FORM_MS = 15_000
 _ADD_BUTTON = re.compile(r"^\s*Agregar(?: al carrito)?\s*$", re.I)
 _UNIT_GAP = re.compile(r"(\d)\s+([a-z]+)\b")
 _ARS = re.compile(r"(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})")
-_PAY_BUTTON = re.compile(r"^(Pagar|Confirmar compra)$", re.I)
+_PAY_BUTTON = re.compile(r"^(Pagar|Confirmar compra|Confirmar Pago)$", re.I)
 _OPTIONS_URL = "https://www.coto.com.ar/micuenta/opciones-entrega"
 _NEW_ADDRESS_URL = "https://www.coto.com.ar/agregar-domicilio"
 _SELECT = re.compile(r"^Seleccionar$", re.I)
@@ -97,11 +99,16 @@ def _norm_name(text: str) -> str:
 
 
 def _is_name_search(url: str) -> bool:
-    return url.startswith(_COTO_PREFIX) and "/search?" in url and "Ntt=" in url
+    """True for `/productos/<slug>` and not for a catalog URL that already has `/_/R-`."""
+    if not isinstance(url, str) or not url.startswith(_COTO_PREFIX) or "/_/R-" in url:
+        return False
+    path = url[len(_COTO_PREFIX):].split("?", 1)[0].strip("/")
+    head, _, slug = path.partition("/")
+    return head == "productos" and bool(slug) and "/" not in slug
 
 
 def _product_target(item: dict) -> str | None:
-    """Catalog page when it is on the Coto storefront. Otherwise a name search.
+    """Catalog page when it is on the Coto storefront. Otherwise `/productos/<slug>`.
 
     A slug is never built from the sku. An off-domain url is not opened.
     """
@@ -110,7 +117,7 @@ def _product_target(item: dict) -> str | None:
         return url.strip()
     name = item.get("name")
     if isinstance(name, str) and name.strip():
-        return "https://www.coto.com.ar/search?Ntt=" + quote(name.strip(), safe="")
+        return search_url(name.strip())
     return None
 
 
@@ -697,8 +704,7 @@ class LiveCotoDriver:
         return Pinned()
 
     async def empty_cart(self) -> dict:
-        await self.page.goto("https://www.coto.com.ar/carrito", wait_until="domcontentloaded")
-        return {"ok": True}
+        return await _empty_operator_cart(self.page)
 
     async def shop(self, items: list) -> dict:
         for item in items:
@@ -714,8 +720,8 @@ class LiveCotoDriver:
                 return _sku_rejected(line)
             await self.page.goto(target, wait_until="domcontentloaded")
             if _is_name_search(target):
-                if not await self._open_named_result(line):
-                    # A search page with no row for this name is not a rejection.
+                if not await open_result(self.page, line):
+                    # No row for this name is not a rejection.
                     # The product page is what can be missing an add control.
                     self._pending_line = line
                     return {"needs_human": True}
@@ -725,45 +731,22 @@ class LiveCotoDriver:
             except Exception:
                 return _sku_rejected(line)
             await add.first.click()
+            # `.first` is the Agregar inside app-product-detail on the product page.
+            confirmed = await line_added(self.page, line)
+            if confirmed is None:
+                return {"needs_human": True, "reason": "cart_api_unavailable"}
+            if confirmed is False:
+                self._pending_line = line
+                return {"needs_human": True, "reason": "line_unverified"}
             if key:
                 self._added.add(key)
         return {"ok": True}
 
-    async def _open_named_result(self, line: str) -> bool:
-        """Open the result whose visible name is this line. Never a different product."""
-        wanted = _norm_name(line)
-        if not wanted:
-            return False
-        try:
-            rows = await self.page.evaluate(
-                """() => [...document.querySelectorAll('a[href]')].map((a) => ({
-                  name: (a.innerText || a.textContent || '').trim(),
-                  href: a.getAttribute('href') || ''
-                }))"""
-            )
-        except Exception:
-            return False
-        if not isinstance(rows, list):
-            return False
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            label = row.get("name")
-            href = row.get("href")
-            if not isinstance(label, str) or not isinstance(href, str) or not href.strip():
-                continue
-            if _norm_name(label) != wanted:
-                continue
-            absolute = urljoin(_COTO_PREFIX, href.strip())
-            if not absolute.startswith(_COTO_PREFIX):
-                continue
-            await self.page.goto(absolute, wait_until="domcontentloaded")
-            return True
-        return False
-
     async def checkout(self) -> dict:
-        await self.page.goto("https://www.coto.com.ar/caja", wait_until="domcontentloaded")
-        return {"ok": True}
+        result = await advance_to_cvv(self.page, self._fulfillment)
+        if result.get("ok"):
+            return {"ok": True}
+        return result
 
     async def prepare_payment(self) -> dict:
         """Select the saved card and the store checkbox. This does not press Pay."""
@@ -914,20 +897,12 @@ class LiveCotoDriver:
             return {"waiting": True}
         return {"left": True}
 
-    def _on_cart(self) -> bool:
-        try:
-            url = self.page.url
-        except Exception:
-            return False
-        return isinstance(url, str) and "/carrito" in url
-
     async def _shop_cleared(self) -> bool:
         pending = self._pending_line
         if not isinstance(pending, str) or not pending.strip():
             return False
-        if not self._on_cart():
-            return False
-        if _norm_name(pending) not in _norm_name(await self._page_text()):
+        # The cart API is the check. Page text can name a product that was not added.
+        if await line_added(self.page, pending, wait_ms=0) is not True:
             return False
         self._added.add(_norm_name(pending))
         self._pending_line = None

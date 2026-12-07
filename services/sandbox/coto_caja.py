@@ -1,0 +1,131 @@
+"""Coto checkout from /caja/ to the card code.
+
+The defaults stay: nearest date, first slot, saved card, one installment.
+Nothing here types the security code, confirms payment, or reads the card block.
+"""
+
+from __future__ import annotations
+
+_CAJA_URL = "https://www.coto.com.ar/caja/"
+_MAIN_MS = 20_000
+_STEP_MS = 15_000
+
+# The step copy the hand map recorded. Pickup and home are different sentences.
+_MODE = {
+    "pickup": "Retiro programado",
+    "home": "Envío programado",
+}
+
+
+def _stop(reason: str, **extra) -> dict:
+    out = {"needs_human": True, "reason": reason}
+    out.update(extra)
+    return out
+
+
+async def _visible(locator, timeout_ms: int) -> bool:
+    # Playwright's TimeoutError is not the builtin, so a timeout and a missing
+    # node both arrive as Exception. AssertionError is the test double refusing
+    # to touch the card, and that refusal has to reach the test.
+    try:
+        await locator.wait_for(state="visible", timeout=timeout_ms)
+    except AssertionError:
+        raise
+    except Exception:
+        return False
+    return True
+
+
+async def _text(locator) -> str:
+    try:
+        value = await locator.inner_text()
+    except AssertionError:
+        raise
+    except Exception:
+        return ""
+    return value if isinstance(value, str) else ""
+
+
+async def _value(locator) -> str:
+    try:
+        value = await locator.input_value()
+    except AssertionError:
+        raise
+    except Exception:
+        return ""
+    return value if isinstance(value, str) else ""
+
+
+async def _index(locator):
+    try:
+        return await locator.evaluate("el => el.selectedIndex")
+    except AssertionError:
+        raise
+    except Exception:
+        return None
+
+
+async def advance_to_cvv(page, fulfillment: str) -> dict:
+    """Walk FORMA DE ENTREGA, payment and installments. Stop when the code is on screen."""
+    await page.goto(_CAJA_URL, wait_until="domcontentloaded")
+    if not await _visible(page.locator("app-cuantica-checkout-main"), _MAIN_MS):
+        return _stop("caja_step_timeout", step="entrega")
+
+    # Step text comes only from delivery-way. The card block is never read.
+    expected = _MODE.get(fulfillment)
+    if expected is None or expected not in await _text(page.locator("delivery-way")):
+        return _stop("caja_mode_mismatch")
+
+    if not (await _value(page.locator("#datepicker"))).strip():
+        return _stop("caja_slot_missing")
+    slot = await _index(page.locator("#datepickerRangoHorario"))
+    if not isinstance(slot, int) or isinstance(slot, bool) or slot < 0:
+        return _stop("caja_slot_missing")
+
+    siguiente = page.get_by_role("link", name="Siguiente", exact=True)
+    await siguiente.click()
+
+    forp = page.locator("input[name=forp]")
+    if not await _visible(forp.first, _STEP_MS):
+        # No radio at all is a missing saved card. A radio that stays hidden
+        # is the payment step timing out.
+        try:
+            present = await forp.count()
+        except AssertionError:
+            raise
+        except Exception:
+            present = 0
+        if not present:
+            return _stop("caja_card_missing")
+        return _stop("caja_step_timeout", step="pago")
+
+    try:
+        chosen = await page.locator("input[name=forp]:checked").count()
+    except AssertionError:
+        raise
+    except Exception:
+        chosen = 0
+    if not chosen:
+        await forp.first.click()
+
+    await siguiente.click()
+
+    cuotas = page.locator("app-payment-plan-info select")
+    if not await _visible(cuotas, _STEP_MS):
+        return _stop("caja_step_timeout", step="cuotas")
+    current = await _index(cuotas)
+    if not isinstance(current, int) or isinstance(current, bool):
+        return _stop("caja_step_timeout", step="cuotas")
+    if current != 0:
+        try:
+            await cuotas.select_option(index=0)
+        except AssertionError:
+            raise
+        except Exception:
+            return _stop("caja_step_timeout", step="cuotas")
+
+    await siguiente.click()
+
+    if not await _visible(page.locator("#securityCodeField"), _STEP_MS):
+        return _stop("caja_step_timeout", step="cvv")
+    return {"ok": True, "at": "cvv"}

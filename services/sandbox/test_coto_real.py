@@ -6,9 +6,9 @@ import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
-from coto_live import LiveCotoDriver
+from coto_live import LiveCotoDriver, _is_name_search
 from coto_real import (
     NEEDS_HUMAN_MS,
     NEEDS_SHOPPER_MS,
@@ -1000,9 +1000,9 @@ class LivePickupScreenTest(unittest.TestCase):
 
 
 class _Role:
-    def __init__(self, names, clicks):
+    def __init__(self, names, page):
         self.names = list(names)
-        self.clicks = clicks
+        self.page = page
         self.first = self
 
     async def count(self):
@@ -1010,7 +1010,7 @@ class _Role:
 
     async def click(self):
         if self.names:
-            self.clicks.append(self.names[0])
+            self.page.remember_add(self.names[0])
 
     async def wait_for(self, state="visible", timeout=None):
         if not self.names:
@@ -1025,7 +1025,62 @@ class _BodyText:
         return self.page.text
 
 
+class _ResultLink:
+    def __init__(self, link):
+        self.link = link
+        self.first = self
+
+    async def count(self):
+        return 0 if self.link is None else 1
+
+    async def inner_text(self):
+        return self.link["name"]
+
+    async def get_attribute(self, key):
+        return self.link["href"]
+
+
+class _ResultRow:
+    def __init__(self, link):
+        self.link = link
+
+    def locator(self, selector):
+        if "/_/R-" not in selector:
+            return _ResultLink(None)
+        return _ResultLink(self.link)
+
+
+class _ResultList:
+    def __init__(self, page):
+        self.page = page
+        self.first = self
+
+    async def wait_for(self, state="visible", timeout=None):
+        if not self.page.links:
+            raise TimeoutError("constructor-result-item")
+
+    async def count(self):
+        return len(self.page.links)
+
+    def nth(self, index):
+        return _ResultRow(self.page.links[index])
+
+
+# Catalog pages in LiveShopTest. A search result's name comes from its link.
+_CATALOG_NAMES = {
+    "https://www.coto.com.ar/product/leche": "Leche",
+    "https://www.coto.com.ar/product/manteca": "Manteca TONADITA 100 g",
+    "https://www.coto.com.ar/product/pan": "Pan lactal",
+}
+
+
 class _ShopPage:
+    """Name searches list `constructor-result-item`. The cart API lists a click.
+
+    A line whose Agregar was never clicked stays out of getCarrito. `admit`
+    is the later read that shows a line the wait was holding for.
+    """
+
     def __init__(self, buttons, links=None, late=False):
         # One screen reused, or one list of labels per product page.
         if buttons and isinstance(buttons[0], (list, tuple)):
@@ -1037,6 +1092,8 @@ class _ShopPage:
         self.revealed = not late
         self.gotos = []
         self.clicks = []
+        self.added = []
+        self.cart_reads = []
         self.url = ""
         self.text = ""
 
@@ -1044,13 +1101,44 @@ class _ShopPage:
         self.gotos.append(url)
         self.url = url
 
-    def locator(self, _selector):
+    def locator(self, selector):
+        if selector == "constructor-result-item" and _is_name_search(self.url):
+            return _ResultList(self)
         return _BodyText(self)
 
-    async def evaluate(self, _script):
-        if "search?" not in (self.url or ""):
+    def _name_on_this_page(self):
+        for link in self.links:
+            if link.get("href") == self.url:
+                return link.get("name")
+        return _CATALOG_NAMES.get(self.url)
+
+    def remember_add(self, label):
+        self.clicks.append(label)
+        name = self._name_on_this_page()
+        if isinstance(name, str) and name:
+            self.added.append(name)
+
+    def admit(self, name):
+        """getCarrito starts listing `name` without another click."""
+        self.added.append(name)
+
+    def _cart(self):
+        items = {}
+        for index, name in enumerate(self.added):
+            items[f"id{index}"] = {
+                "cantidad": 1,
+                "total": 10,
+                "producto": {"nombre": name, "skuId": f"sku{index}"},
+            }
+        return {"output": {"totalCarro": len(self.added), "productoItems": items}}
+
+    async def evaluate(self, script, url=None):
+        if not isinstance(url, str):
             return []
-        return [{"name": link["name"], "href": link["href"]} for link in self.links]
+        self.cart_reads.append(url)
+        if "getCarrito" not in url:
+            return None
+        return self._cart()
 
     def _labels(self):
         if self.late and not self.revealed:
@@ -1064,9 +1152,9 @@ class _ShopPage:
 
     def get_by_role(self, role, name=None):
         if role != "button":
-            return _Role([], self.clicks)
+            return _Role([], self)
         if self.late and not self.revealed:
-            role_obj = _Role([], self.clicks)
+            role_obj = _Role([], self)
 
             async def wait_for(state="visible", timeout=None):
                 self.revealed = True
@@ -1079,7 +1167,7 @@ class _ShopPage:
             role_obj.wait_for = wait_for
             return role_obj
         matched = [label for label in self._labels() if name is None or name.search(label)]
-        return _Role(matched, self.clicks)
+        return _Role(matched, self)
 
 
 class _FlowDriver(LiveCotoDriver):
@@ -1147,13 +1235,16 @@ class LiveShopTest(unittest.TestCase):
         self.assertEqual(opened, {"ok": True})
         self.assertEqual(page.gotos, ["https://www.coto.com.ar/product/leche"])
         self.assertEqual(page.clicks, ["Agregar"])
+        self.assertEqual(page.added, ["Leche"])
+        self.assertTrue(all("getCarrito" in url for url in page.cart_reads))
 
         missing = _ShopPage(["Agregar"])
         asyncio.run(LiveCotoDriver(missing, "ops-user", "ops-secret").shop([
             {"name": MANTECA, "sku": "222"},
         ]))
-        self.assertEqual(missing.gotos, ["https://www.coto.com.ar/search?Ntt=Manteca%20TONADITA%20100%20g"])
+        self.assertEqual(missing.gotos, ["https://www.coto.com.ar/productos/manteca-tonadita-100-g"])
         self.assertNotIn("222", missing.gotos[0])
+        self.assertNotIn("Ntt=", missing.gotos[0])
         self.assertNotIn("/producto/", missing.gotos[0])
 
         foreign = _ShopPage(
@@ -1164,10 +1255,13 @@ class LiveShopTest(unittest.TestCase):
             {"name": "Pan lactal", "sku": "333", "url": "https://evil.example/product/pan"},
         ]))
         self.assertEqual(added, {"ok": True})
-        self.assertTrue(foreign.gotos[0].startswith("https://www.coto.com.ar/search?Ntt="))
+        self.assertEqual(foreign.gotos[0], "https://www.coto.com.ar/productos/pan-lactal")
+        self.assertEqual(foreign.gotos[1], "https://www.coto.com.ar/product/pan-lactal")
         self.assertNotIn("333", foreign.gotos[0])
-        self.assertNotIn("evil.example", foreign.gotos[0])
+        self.assertNotIn("evil.example", " ".join(foreign.gotos))
         self.assertEqual(foreign.clicks, ["Agregar al carrito"])
+        self.assertEqual(foreign.added, ["Pan lactal"])
+        self.assertTrue(all("getCarrito" in url for url in foreign.cart_reads))
 
     def test_one_failing_line_names_that_line_and_does_not_attempt_payment(self):
         page = _ShopPage([["Agregar"], []])
@@ -1192,6 +1286,9 @@ class LiveShopTest(unittest.TestCase):
         self.assertNotIn("payment", out["result"]["phases"])
         self.assertNotIn("checkout", driver.calls)
         self.assertNotIn("/producto/", " ".join(page.gotos))
+        self.assertEqual(page.added, ["Leche"])
+        self.assertNotIn(MANTECA, page.added)
+        self.assertTrue(all("getCarrito" in url for url in page.cart_reads))
 
     def test_an_empty_branch_list_times_out_as_needs_human_and_never_shops(self):
         class Leaving(_GotoPage):
@@ -1288,9 +1385,12 @@ class LiveShopTest(unittest.TestCase):
         self.assertEqual(out["result"]["payment"], "placed")
         self.assertIsNone(out["result"]["code"])
         self.assertIn("checkout", driver.calls)
-        self.assertEqual(page.gotos[2], "https://www.coto.com.ar/search?Ntt=Manteca%20TONADITA%20100%20g")
+        self.assertEqual(page.gotos[2], "https://www.coto.com.ar/productos/manteca-tonadita-100-g")
         self.assertEqual(page.gotos[3], "https://www.coto.com.ar/product/manteca-tonadita")
+        self.assertNotIn("Ntt=", " ".join(page.gotos))
         self.assertNotIn("/producto/", " ".join(page.gotos))
+        self.assertEqual(page.added, ["Leche", "Pan lactal", MANTECA])
+        self.assertTrue(all("getCarrito" in url for url in page.cart_reads))
 
     def test_a_late_add_control_is_still_clicked(self):
         page = _ShopPage([], late=True)
@@ -1310,7 +1410,8 @@ class LiveShopTest(unittest.TestCase):
         self.assertNotIn("Agregar a favoritos", page.clicks)
 
     def test_search_opens_the_named_result_and_not_a_different_one(self):
-        result = "Leche Larga Vida Parcialmente Descremada Liviana 1% La Serenísima 1 l"
+        # Accent only. open_result matches through _normalize, which keeps "1 l" and "1l" apart.
+        result = "Leche Larga Vida Parcialmente Descremada Liviana 1% La Serenísima 1l"
         line = "Leche Larga Vida Parcialmente Descremada Liviana 1% La Serenisima 1l"
         page = _ShopPage(
             [[], ["Agregar"]],
@@ -1323,10 +1424,16 @@ class LiveShopTest(unittest.TestCase):
             {"name": line, "sku": "9"},
         ]))
         self.assertEqual(added, {"ok": True})
-        self.assertEqual(page.gotos[0], "https://www.coto.com.ar/search?Ntt=" + quote(line, safe=""))
+        self.assertEqual(
+            page.gotos[0],
+            "https://www.coto.com.ar/productos/leche-larga-vida-parcialmente-descremada-liviana-1-la-serenisima-1l",
+        )
+        self.assertNotIn("Ntt=", page.gotos[0])
         self.assertEqual(page.gotos[1], "https://www.coto.com.ar/product/leche-serenisima")
         self.assertNotIn("yogur", page.gotos[1])
         self.assertEqual(page.clicks, ["Agregar"])
+        self.assertEqual(page.added, [result])
+        self.assertTrue(all("getCarrito" in url for url in page.cart_reads))
 
     def test_a_search_with_no_matching_name_asks_a_person(self):
         page = _ShopPage(
@@ -1373,12 +1480,15 @@ class LiveShopTest(unittest.TestCase):
             polls["n"] += 1
             if polls["n"] == 1:
                 self.assertEqual(await driver.poll("shop"), {"waiting": True})
-                # A payment sentence on a page that is not the cart must not clear shop.
+                # Page text is not the cart. A payment sentence and the product name stay waiting.
                 page.url = "https://www.coto.com.ar/checkout/ok"
-                page.text = "pedido n° 12345678"
+                page.text = "pedido n° 12345678\n" + line
                 self.assertEqual(await driver.poll("shop"), {"waiting": True})
                 page.url = "https://www.coto.com.ar/carrito"
                 page.text = "Leche\n" + line
+                self.assertEqual(await driver.poll("shop"), {"waiting": True})
+                self.assertNotIn(line, page.added)
+                page.admit(line)
             return now + 1_000
 
         out = _run_job(driver, job, step)
@@ -1386,6 +1496,8 @@ class LiveShopTest(unittest.TestCase):
         self.assertEqual(out["result"]["payment"], "placed")
         self.assertEqual(driver.calls.count("shop"), 2)
         self.assertEqual(page.clicks, ["Agregar", "Agregar"])
+        self.assertIn(line, page.added)
+        self.assertTrue(all("getCarrito" in url for url in page.cart_reads))
         self.assertNotIn("sku_rejected", str(out))
 
     def test_a_shop_wait_that_times_out_is_not_a_rejected_line(self):

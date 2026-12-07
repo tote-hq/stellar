@@ -43,7 +43,7 @@ OTP_ATTEMPT_LIMIT = 5
 # While a challenge is open, the admin screen is only for what a person does on the page.
 _SCREEN_KINDS = {"captcha", "card", "unknown"}
 _RESUME_KINDS = _SCREEN_KINDS
-# Delivery stops a person can act on. Anything else is dropped, log and field.
+# Named stops a person can act on. A reason outside the set is dropped, log and field.
 _STOP_REASONS = {
     "address_popup",
     "pickup_control_missing",
@@ -52,6 +52,13 @@ _STOP_REASONS = {
     "save_missing",
     "home_address_new",
     "delivery_api_unavailable",
+    "cart_api_unavailable",
+    "cart_not_empty",
+    "line_unverified",
+    "caja_mode_mismatch",
+    "caja_slot_missing",
+    "caja_card_missing",
+    "caja_step_timeout",
 }
 # Do not press Pay with less than this left before the escrow deadline (R7).
 PAY_MIN_REMAINING_S = 30 * 60
@@ -455,7 +462,7 @@ async def _apply_resume(job, driver, where: str, phases, state: dict, now_ms) ->
 
 
 def _stop_reason(result: dict) -> str | None:
-    """A named delivery stop, or nothing. A reason outside the set is dropped."""
+    """A named stop, or nothing. A reason outside the set is dropped."""
     reason = result.get("reason")
     if reason in _STOP_REASONS:
         return reason
