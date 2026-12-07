@@ -25,9 +25,9 @@ const PORT = 55432;
 const NAME = `chg-op-pool-${process.pid}`;
 const DB = `postgres://postgres:op@127.0.0.1:${PORT}/op`;
 
-function docker(args: string[]): { status: number | null; stderr: string } {
+function docker(args: string[]): { status: number | null; stdout: string; stderr: string } {
   const result = spawnSync('docker', args, { encoding: 'utf8' });
-  return { status: result.status, stderr: result.stderr ?? '' };
+  return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
 }
 
 describe('operator pool against Postgres', () => {
@@ -43,21 +43,25 @@ describe('operator pool against Postgres', () => {
       'postgres:16-alpine',
     ]);
     if (started.status !== 0) throw new Error(started.stderr || 'docker run failed');
+    // pg_isready also succeeds on the entrypoint's temporary server, which then
+    // shuts down. Wait until init has finished so the client hits the real one.
     let ready = false;
     for (let attempt = 0; attempt < 40; attempt++) {
       const probe = docker(['exec', NAME, 'pg_isready', '-U', 'postgres', '-d', 'op']);
-      if (probe.status === 0) {
+      const logs = docker(['logs', NAME]);
+      const text = `${logs.stdout}\n${logs.stderr}`;
+      if (probe.status === 0 && text.includes('init process complete')) {
         ready = true;
         break;
       }
       await delay(500);
     }
     if (!ready) throw new Error('postgres did not become ready');
-    const admin = postgres(DB, { max: 1, prepare: false });
+    const admin = postgres(DB, { max: 1, prepare: false, fetch_types: false });
     await admin.unsafe('drop schema if exists op188 cascade');
     await admin.unsafe('create schema op188');
     await admin.end();
-    sql = postgres(DB, { max: 4, prepare: false, connection: { search_path: 'op188' } });
+    sql = postgres(DB, { max: 4, prepare: false, fetch_types: false, connection: { search_path: 'op188' } });
     const migration = readFileSync(new URL('../../../../supabase/migrations/0015_operator_account.sql', import.meta.url), 'utf8');
     for (const statement of migration.split(';').map((part) => part.trim()).filter(Boolean)) {
       await sql.unsafe(statement);

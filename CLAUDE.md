@@ -1,5 +1,7 @@
 # Working on the agent
 
+`docs/code-map.md` is the path index. Read it first. A test fails if a path in it disappears, so update it in the same PR that moves or deletes a file.
+
 changuito's agent is the part of this repo with the most decisions per line, and
 most of those decisions were made by watching it get something wrong. This file
 records what changed and why, so the next person to touch it does not undo a fix

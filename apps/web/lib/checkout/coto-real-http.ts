@@ -9,7 +9,7 @@ import type { Cart } from '@changuito/mcp/types';
 import { turnStore, type TurnStore } from '../agent/turn-store.ts';
 import { contractIds } from '../contract-ids.ts';
 import { DEFAULT_NETWORK } from '../deployments.ts';
-import { basketHash, DEFAULT_TIMEOUT_SECS, newOrderId, toHex } from '../order.ts';
+import { basketHash, newOrderId, toHex } from '../order.ts';
 import { centsToUnits } from '../stellar.ts';
 import { checkoutConfig, getConfig } from '../config.ts';
 import { fulfillmentFor, operatorAvailable } from './mode.ts';
@@ -30,6 +30,9 @@ import {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BLOCKED = 'Ese súper no se puede pagar desde acá.';
+
+/** Thirty minutes for the operator, thirty for the pay margin, and time to shop. */
+export const COTO_OPERATOR_TIMEOUT_SECS = 2 * 3600;
 
 type TurnReader = TurnStore['get'];
 let readTurn: TurnReader = (sessionId) => turnStore().get(sessionId);
@@ -195,6 +198,7 @@ export async function postCotoRealQuote(
           },
         }
       : {}),
+    timeoutSecs: COTO_OPERATOR_TIMEOUT_SECS,
     totalDisplay: quoted.quote.lockCentavos.toString(),
     retailer: 'coto',
     lines: lines.map((line) => ({
@@ -214,7 +218,7 @@ export async function postCotoRealQuote(
     coverage: 'ok',
     orderId,
     basketHash: hash,
-    timeoutSecs: DEFAULT_TIMEOUT_SECS,
+    timeoutSecs: COTO_OPERATOR_TIMEOUT_SECS,
     programId: ids.escrowId,
     usdcMint: ids.usdcId,
     amount,

@@ -1,0 +1,77 @@
+# Code map
+
+One index of folders and entry files, relative to the repo root. Each area says what it owns, where a flow starts, and which test covers it. No function names, signatures, or line numbers.
+
+## Web app shell
+
+`apps/web/app` owns the shopper UI. Pages start at `apps/web/app/page.tsx` and `apps/web/app/layout.tsx`. Privacy is `apps/web/app/privacidad`. Fixtures are `apps/web/app/dev`.
+HTTP routes are the folders under `apps/web/app/api`: `apps/web/app/api/chat`, `apps/web/app/api/cart`, `apps/web/app/api/checkout`, `apps/web/app/api/deposit`, `apps/web/app/api/settle`.
+Orders and account: `apps/web/app/api/order`, `apps/web/app/api/orders`, `apps/web/app/api/admin`, `apps/web/app/api/account`, `apps/web/app/api/faucet`, `apps/web/app/api/session`.
+Tests: `apps/web/lib/test` and `e2e/app-shell.spec.ts`.
+
+## Shopping agent
+
+`apps/web/lib/agent` owns the tool loop. A turn starts at `apps/web/app/api/chat` and enters `apps/web/lib/agent/loop.ts`.
+The per-file table is in `CLAUDE.md`. This map does not copy it.
+Tests: `apps/web/lib/test/early-ask.test.ts`, `apps/web/lib/test/render-tools.test.ts`, `apps/web/lib/test/turn-store.test.ts`.
+
+## Checkout
+
+`apps/web/lib/checkout` owns checkout mode and flow. Entries: `apps/web/lib/checkout/mode.ts`, `apps/web/lib/checkout/flow.ts`, `apps/web/lib/checkout/coto-real.ts`.
+Quote routes: `apps/web/app/api/quote` and `apps/web/app/api/checkout/quote`. Coto real HTTP: `apps/web/app/api/checkout/coto-real`.
+Tests: `apps/web/lib/test/checkout-mode.test.ts`, `apps/web/lib/test/checkout-quote-route.test.ts`, `apps/web/lib/test/coto-real.test.ts`.
+
+## Config
+
+`apps/web/lib/config.ts` and `scripts/config.mjs` are the two validators that must agree.
+Tests: `apps/web/lib/test/config-mjs-usdc.test.ts`.
+
+## Payments and escrow
+
+`apps/web/lib/pay` owns the deposit use case (`apps/web/lib/pay/deposit-rail.ts`). Deposit modules: `apps/web/lib/deposit.ts`, `apps/web/lib/deposit-gate.ts`, `apps/web/lib/deposit-watch.ts`. The ledger port is `apps/web/lib/ledger`.
+Channels live in `apps/web/lib/server` (`apps/web/lib/server/channels.ts`), opened from `apps/web/lib/channels-open.ts` and `apps/web/lib/auth-entry.ts`.
+Routes: `apps/web/app/api/deposit`, `apps/web/app/api/settle`, `apps/web/app/api/checkout/channels`. Contracts: `contracts/escrow`, `contracts/mock_usdc`. Bindings: `packages/escrow-bindings`, `packages/usdc-bindings`.
+Tests: `apps/web/lib/test/deposit.test.ts`, `apps/web/lib/test/channels-open.test.ts`, `apps/web/lib/test/auth-entry.test.ts`.
+
+## Wallet and login
+
+`apps/web/lib/pollar.ts` is the wallet login and payment entry. Gates: `apps/web/lib/login-gate.ts`, `apps/web/lib/human-gate.ts`, `apps/web/lib/freighter-gate.ts`.
+Routes: `apps/web/app/api/session`, `apps/web/app/api/human`.
+Tests: `apps/web/lib/test/pollar.test.ts`, `apps/web/lib/test/login-gate.test.ts`, `apps/web/lib/test/human-gate.test.ts`, `apps/web/lib/test/freighter-gate.test.ts`.
+
+## Supermarket MCP
+
+`packages/mcp` speaks to the stores. Adapters: `packages/mcp/src/adapters` (entry `packages/mcp/src/adapters/registry.ts`). Catalog and compare: `packages/mcp/src/catalog`, `packages/mcp/src/catalog/compare.ts`.
+Checkout driver: `packages/mcp/src/checkout/driver.ts`. Server entry: `packages/mcp/src/server.ts`. The web process links it from `apps/web/lib/mcp/boot.ts`.
+Tests: `packages/mcp/src/test`.
+
+## Sandbox
+
+`services/sandbox` is the Python checkout browser. Entries: `services/sandbox/server.py`, `services/sandbox/checkout.py`.
+Tests: `services/sandbox/test_manual.py`, `services/sandbox/test_coto_real.py`.
+
+## Database
+
+`supabase/migrations` is the schema. The app reads and writes through `apps/web/lib/db.ts`. `scripts/db.mjs` migrates and checks invariants.
+Tests: `apps/web/lib/test/db-request-scope.test.ts`.
+
+## Admin and operator console
+
+Pages: `apps/web/app/admin-portal`. Logic: `apps/web/lib/admin`, with `apps/web/lib/admin/gate.ts` and `apps/web/lib/admin/operator-console.ts`.
+HTTP: `apps/web/app/api/admin`. Operator resume: `apps/web/app/api/admin/orders/[id]/resume/route.ts`.
+Tests: `apps/web/lib/test/admin-gate.test.ts`, `apps/web/lib/test/admin-order-resume.test.ts`, `apps/web/lib/test/operator-console.test.ts`, `e2e/operator-console.spec.ts`.
+
+## Tests
+
+Unit tests live in `apps/web/lib/test` and `packages/mcp/src/test`. Browser specs live in `e2e`.
+A path in this file that disappears fails `apps/web/lib/test/code-map.test.ts`.
+
+## Deploy
+
+Worker settings: `apps/web/cloudflare.config.ts`. Worker entry: `apps/web/worker.ts`. Deploy notes: `DEPLOY.md`.
+These three are the shopper Worker. Update this map in the same PR that moves one of them.
+
+## Marketing site
+
+`apps/landing` is the marketing site, separate from the shopper Worker. Home page: `apps/landing/app/page.tsx`.
+Browser smoke: `e2e/landing.spec.ts`.

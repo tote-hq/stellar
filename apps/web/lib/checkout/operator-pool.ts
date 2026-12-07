@@ -274,7 +274,7 @@ async function hasFree(chain: OperatorChain, reportedIds: readonly string[]): Pr
       select id from operator_account
        where chain = ${chain}
          and status = 'free'
-         and id = any(${ids})
+         and id in ${sql(ids)}
        limit 1`;
     return Boolean(rows[0]);
   }
@@ -299,7 +299,7 @@ async function claim(chain: OperatorChain, orderId: string, reportedIds: readonl
          select id from operator_account
           where chain = ${chain}
             and status = 'free'
-            and id = any(${ids})
+            and id in ${sql(ids)}
           order by id
           for update skip locked
           limit 1

@@ -67,6 +67,14 @@ export default defineConfig({
     ],
     workersDev: true,
     previewUrls: false,
+    // The dashboard setting is overwritten by every deploy, so it lives here.
+    // logpush stays unset (off).
+    observability: {
+      enabled: true,
+      headSamplingRate: 1,
+      logs: { enabled: true, headSamplingRate: 1, invocationLogs: true, persist: true },
+      traces: { enabled: false },
+    },
     env: {
       ASSETS: bindings.assets(),
       // The app reads NODE_ENV at runtime, and on a Worker process.env holds

@@ -83,6 +83,7 @@ export default function OperatorConsole() {
   const [body, setBody] = useState<ConsoleBody>({});
   const [codes, setCodes] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
+  const [resumeNote, setResumeNote] = useState<Record<string, string>>({});
   const [modes, setModes] = useState<{ dia: string; coto: string }>({ dia: 'off', coto: 'off' });
   const [now, setNow] = useState(() => Date.now());
 
@@ -136,6 +137,24 @@ export default function OperatorConsole() {
       ...current,
       challenges: (current.challenges ?? []).filter((item) => item.id !== challenge.id),
     }));
+  }
+
+  async function resumeChallenge(challenge: Challenge) {
+    setError(null);
+    let note = 'No había nada para continuar.';
+    try {
+      const res = await fetch(`/api/admin/orders/${challenge.orderId}/resume`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
+      });
+      if (res.ok) {
+        const body = (await res.json()) as { result?: string };
+        if (body.result === 'accepted') note = 'Listo, el agente sigue.';
+      }
+    } catch {
+      note = 'No había nada para continuar.';
+    }
+    setResumeNote((current) => ({ ...current, [challenge.id]: note }));
   }
 
   async function saveMode(chain: ConsoleChain) {
@@ -280,12 +299,28 @@ export default function OperatorConsole() {
                   </form>
                 ) : null}
                 {challenge.kind === 'captcha' || challenge.kind === 'card' || challenge.kind === 'unknown' ? (
-                  <p className={styles.detail}>
-                    Resolvelo en el navegador en vivo. La cuenta queda pausada hasta entonces.{' '}
-                    <a className="btn btn-ghost" data-testid="operator-challenge-open" href={`/orders/${challenge.orderId}`}>
-                      Abrir navegador
-                    </a>
-                  </p>
+                  <>
+                    <p className={styles.detail}>
+                      Resolvelo en el navegador en vivo. La cuenta queda pausada hasta entonces.{' '}
+                      <a className="btn btn-ghost" data-testid="operator-challenge-open" href={`/orders/${challenge.orderId}`}>
+                        Abrir navegador
+                      </a>
+                    </p>
+                    <button
+                      type="button"
+                      className="btn"
+                      data-testid="operator-challenge-resume"
+                      style={{ minHeight: 44, marginTop: 8 }}
+                      onClick={() => void resumeChallenge(challenge)}
+                    >
+                      Continuar
+                    </button>
+                    {resumeNote[challenge.id] ? (
+                      <p role="status" className={styles.detail}>
+                        {resumeNote[challenge.id]}
+                      </p>
+                    ) : null}
+                  </>
                 ) : null}
                 {challenge.kind === 'bank_push' ? (
                   <p data-testid="operator-challenge-wait" className={styles.detail}>
