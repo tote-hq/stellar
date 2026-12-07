@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import quote, urljoin
 
 from coto_fields import pickup_branches, plan_delivery
+from coto_overlays import clear_overlays
 from coto_real import run_coto_real
 
 _COTO_PREFIX = "https://www.coto.com.ar/"
@@ -27,6 +28,12 @@ _ADD_BUTTON = re.compile(r"^\s*Agregar(?: al carrito)?\s*$", re.I)
 _UNIT_GAP = re.compile(r"(\d)\s+([a-z]+)\b")
 _ARS = re.compile(r"(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})")
 _PAY_BUTTON = re.compile(r"^(Pagar|Confirmar compra)$", re.I)
+# "Retiro en tienda" is the app's own copy. The shorter words stay so a
+# control that only says "Retiro" or "Sucursal" still matches.
+_PICKUP_CONTROL = re.compile(
+    r"retiro en tienda|retirar en tienda|retiro|retirar|sucursal",
+    re.I,
+)
 
 
 def _ars_centavos(raw: str) -> int | None:
@@ -366,15 +373,21 @@ class LiveCotoDriver:
         fulfillment = address.get("fulfillment")
         self._fulfillment = fulfillment if fulfillment in ("home", "pickup") else "home"
         await self.page.goto("https://www.coto.com.ar/agregar-domicilio", wait_until="domcontentloaded")
-        if address.get("fulfillment") == "pickup":
-            screen = await self._pickup_screen()
+        overlays = await self._clear_delivery_overlays(address)
+        if overlays.get("needs_human"):
+            return overlays
+        if self._fulfillment == "pickup":
+            found = await self._choose_pickup_control()
+            # False means the page was asked and nothing matched. None means
+            # the page cannot answer, and the branch list is still read.
+            if found is False:
+                return {"needs_human": True, "reason": "pickup_control_missing"}
+            screen = await self._pickup_screen(choose=found is not True)
+            if not screen.get("branches"):
+                return {"needs_human": True, "reason": "no_branches"}
         else:
             screen = await self._delivery_screen()
         plan = plan_delivery(screen, address)
-        if plan.get("needs_human") and screen.get("kind") == "unknown":
-            jev = self._jev()
-            if jev is not None:
-                await jev.system_one(model="jev-1.13.0", screen={"kind": "unknown"})
         if plan.get("needs_shopper") or plan.get("needs_human") or plan.get("fail"):
             return plan
         if plan.get("choose_new_address"):
@@ -396,9 +409,40 @@ class LiveCotoDriver:
             await box.first.fill(str(fill["value"]))
         save = self.page.get_by_role("button", name=re.compile(r"^Guardar$", re.I))
         if await save.count() == 0:
-            return {"needs_human": True}
+            return {"needs_human": True, "reason": "save_missing"}
         await save.first.click()
-        return {"ok": True}
+        if await self._confirm_saved(address):
+            return {"ok": True}
+        return {"needs_human": True, "reason": "delivery_unverified"}
+
+    async def _clear_delivery_overlays(self, address: dict) -> dict:
+        page = self.page
+        if not callable(getattr(page, "get_by_role", None)) or not callable(getattr(page, "locator", None)):
+            return {"cleared": []}
+        return await clear_overlays(page, address)
+
+    async def _pause(self, ms: int) -> None:
+        wait = getattr(self.page, "wait_for_timeout", None)
+        if callable(wait):
+            await wait(ms)
+            return
+        await asyncio.sleep(ms / 1000)
+
+    async def _confirm_saved(self, address: dict) -> bool:
+        """True only after Guardar actually stuck.
+
+        Poll for 5s, every 500ms. Pickup needs a chosen branch. Home needs
+        to have left agregar-domicilio. Then one more overlay clear and one
+        last look.
+        """
+        for step in range(11):
+            if await self._delivery_done():
+                return True
+            if step == 10:
+                break
+            await self._pause(500)
+        await self._clear_delivery_overlays(address)
+        return await self._delivery_done()
 
     async def apply_answer(self, field_ref: str, value: str) -> dict:
         box = self.page.get_by_label(re.compile(re.escape(field_ref), re.I))
@@ -413,27 +457,40 @@ class LiveCotoDriver:
         await box.first.fill(value)
         return {"ok": True}
 
-    async def _pickup_screen(self) -> dict:
-        # Choosing the control can fail on a page that has no pickup toggle.
-        # The branch list is still read; an empty list becomes needs_human.
-        try:
-            await self._choose_pickup_control()
-        except Exception:
-            pass
+    async def _pickup_screen(self, *, choose: bool = True) -> dict:
+        # A page that cannot name controls still yields its rows. A page
+        # that can, and has no pickup control, never reaches this read.
+        if choose:
+            try:
+                await self._choose_pickup_control()
+            except Exception:
+                pass
         try:
             rows = await self._branch_rows()
         except Exception:
             return {"kind": "pickup", "branches": []}
         return {"kind": "pickup", "branches": pickup_branches(rows)}
 
-    async def _choose_pickup_control(self) -> None:
-        pattern = re.compile(r"retiro|retirar|sucursal", re.I)
-        for role in ("radio", "button"):
-            control = self.page.get_by_role(role, name=pattern)
-            if await control.count():
+    async def _choose_pickup_control(self) -> bool | None:
+        """Click Retiro / Retiro en tienda. False when none of the roles match.
+
+        None when this page cannot answer a role query. The branch list is
+        still read in that case.
+        """
+        page = self.page
+        if not callable(getattr(page, "get_by_role", None)):
+            return None
+        for role in ("radio", "button", "tab"):
+            try:
+                control = page.get_by_role(role, name=_PICKUP_CONTROL)
+                matched = await control.count()
+            except Exception:
+                return None
+            if matched:
                 await control.first.click()
-                await self.page.wait_for_timeout(400)
-                return
+                await self._pause(400)
+                return True
+        return False
 
     async def _branch_rows(self) -> list:
         """Plain rows from the pickup radios. Overridable without a browser.
