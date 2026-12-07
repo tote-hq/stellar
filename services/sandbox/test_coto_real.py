@@ -1127,5 +1127,110 @@ class LiveShopTest(unittest.TestCase):
         self.assertNotIn("payment", out["result"]["phases"])
 
 
+class _LoginLocator:
+    """Labels stay at count 0 until wait_for, or never appear."""
+
+    def __init__(self, page, kind, pattern):
+        self.page = page
+        self.kind = kind
+        self.pattern = pattern
+        self.first = self
+
+    def _pattern_text(self):
+        pattern = self.pattern
+        if hasattr(pattern, "pattern"):
+            return pattern.pattern
+        return "" if pattern is None else str(pattern)
+
+    def _matches(self):
+        if self.pattern is None:
+            return False
+        if self.kind == "label":
+            labels = ("Documento / E-mail / Usuario", "Contraseña")
+            return any(self.pattern.search(label) for label in labels)
+        if self.kind == "button":
+            return self.pattern.search("Ingresar") is not None
+        return False
+
+    def _visible(self):
+        return self.page.form_ready and self._matches()
+
+    def _is_user_label(self):
+        return self.kind == "label" and "Documento" in self._pattern_text()
+
+    async def count(self):
+        return 1 if self._visible() else 0
+
+    async def is_visible(self):
+        return self._visible()
+
+    async def wait_for(self, state="visible", timeout=None):
+        if self.page.mode == "timeout":
+            raise TimeoutError("login form")
+        if self._visible():
+            return
+        if self.page.mode == "late" and self._is_user_label():
+            self.page.form_ready = True
+            return
+        raise TimeoutError("login form")
+
+    async def fill(self, value):
+        self.page.fills.append(value)
+
+    async def click(self):
+        self.page.clicks.append("Ingresar" if self.kind == "button" else self.kind)
+
+
+class _LoginPage:
+    def __init__(self, mode):
+        self.mode = mode
+        self.form_ready = False
+        self.fills = []
+        self.clicks = []
+
+    async def goto(self, _url, wait_until=None):
+        return None
+
+    async def wait_for_timeout(self, _ms):
+        return None
+
+    def get_by_label(self, pattern):
+        return _LoginLocator(self, "label", pattern)
+
+    def get_by_role(self, role, name=None):
+        return _LoginLocator(self, role, name)
+
+
+class LiveLoginWaitTest(unittest.TestCase):
+    def test_LOGIN_WAIT_1_labels_appear_after_wait_and_login_submits(self):
+        import re
+
+        page = _LoginPage("late")
+        user = page.get_by_label(re.compile(r"Documento|E-mail|Usuario", re.I))
+        password = page.get_by_label(re.compile(r"Contraseña", re.I))
+        self.assertEqual(asyncio.run(user.count()), 0)
+        self.assertEqual(asyncio.run(password.count()), 0)
+        driver = LiveCotoDriver(page, "ops-user", "ops-secret")
+        out = asyncio.run(driver.login())
+        self.assertEqual(out, {"ok": True})
+        self.assertEqual(page.fills.count("ops-user"), 1)
+        self.assertEqual(page.fills.count("ops-secret"), 1)
+        self.assertEqual(page.clicks, ["Ingresar"])
+
+    def test_LOGIN_WAIT_2_a_missing_form_still_needs_a_human(self):
+        page = _LoginPage("timeout")
+        driver = LiveCotoDriver(page, "ops-user", "ops-secret")
+        out = asyncio.run(driver.login())
+        self.assertEqual(out, {"needs_human": True})
+        self.assertEqual(page.fills, [])
+
+    def test_LOGIN_WAIT_3_login_does_not_log_the_user_or_the_password(self):
+        import inspect
+
+        source = inspect.getsource(LiveCotoDriver.login)
+        self.assertNotIn("log(", source)
+        self.assertNotIn("print(", source)
+
+
 if __name__ == "__main__":
     unittest.main()
