@@ -1,0 +1,13 @@
+{
+  "defaultShippingAddressId": "addr-home-1",
+  "habilitadoPickUp": true,
+  "domicilios": [
+    {
+      "ID": "addr-home-1",
+      "DIRECCION_SELECCIONADA": true,
+      "DSCALLELARGA": "Avenida de Prueba",
+      "NUMERO": "100"
+    }
+  ],
+  "domiciliosPickUp": []
+}

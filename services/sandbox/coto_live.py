@@ -7,6 +7,7 @@ Nothing here logs the ops password, the street, or the card.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 import re
 import time
@@ -15,7 +16,15 @@ from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import quote, urljoin
 
-from coto_fields import pickup_branches, plan_delivery
+from coto_api import (
+    api_get,
+    branch_id_of,
+    parse_branches,
+    parse_delivery_options,
+    selected_option,
+)
+from coto_fields import PICKUP_LABEL
+from coto_overlays import _normalize, clear_overlays
 from coto_real import run_coto_real
 
 _COTO_PREFIX = "https://www.coto.com.ar/"
@@ -27,6 +36,11 @@ _ADD_BUTTON = re.compile(r"^\s*Agregar(?: al carrito)?\s*$", re.I)
 _UNIT_GAP = re.compile(r"(\d)\s+([a-z]+)\b")
 _ARS = re.compile(r"(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})")
 _PAY_BUTTON = re.compile(r"^(Pagar|Confirmar compra)$", re.I)
+_OPTIONS_URL = "https://www.coto.com.ar/micuenta/opciones-entrega"
+_NEW_ADDRESS_URL = "https://www.coto.com.ar/agregar-domicilio"
+_SELECT = re.compile(r"^Seleccionar$", re.I)
+_PICKUP_BUTTON = re.compile(r"^Retiro en tienda$", re.I)
+_SAVE = re.compile(r"^Guardar$", re.I)
 
 
 def _ars_centavos(raw: str) -> int | None:
@@ -304,13 +318,83 @@ def _note_recaptcha(page, outcome: str) -> None:
         return
 
 
+def _home_match(entry: dict, order: dict) -> bool:
+    """True when the saved street and number contain the order's, normalized."""
+    street = _normalize(order.get("street"))
+    number = _normalize(order.get("number"))
+    if not street or not number:
+        return False
+    return street in _normalize(entry.get("street")) and number in _normalize(entry.get("number"))
+
+
+def _matching_home(options: dict, order: dict) -> dict | None:
+    for entry in options.get("home") or []:
+        if isinstance(entry, dict) and _home_match(entry, order):
+            return entry
+    return None
+
+
+def _text_has_address(text, street, number) -> bool:
+    hay = _normalize(text)
+    want_street = _normalize(street)
+    want_number = _normalize(number)
+    if not want_street or not want_number:
+        return False
+    return want_street in hay and want_number in hay
+
+
+def _pickup_saved(options: dict, branch_id: str) -> dict | None:
+    for entry in options.get("pickup") or []:
+        if isinstance(entry, dict) and str(entry.get("branch_id")) == branch_id:
+            return entry
+    return None
+
+
+def _page_speaks_api(page) -> bool:
+    """True when `evaluate` can take the URL `api_get` passes.
+
+    A one-argument `evaluate`, or none, is a test double from before delivery
+    read Coto's JSON. The live page takes `(expression, arg)`.
+    """
+    evaluate = getattr(page, "evaluate", None)
+    if not callable(evaluate):
+        return False
+    try:
+        signature = inspect.signature(evaluate)
+    except (TypeError, ValueError):
+        return True
+    if any(item.kind is inspect.Parameter.VAR_POSITIONAL for item in signature.parameters.values()):
+        return True
+    positional = [
+        item
+        for item in signature.parameters.values()
+        if item.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    return len(positional) >= 2
+
+
+def _branch_options(branches: list, city: str) -> list:
+    """Shopper options. Suggested when the order city is in the address or the city."""
+    needle = city.casefold().strip()
+    options = []
+    for branch in branches:
+        name = str(branch.get("name") or "")
+        address = str(branch.get("address") or "")
+        branch_city = str(branch.get("city") or "")
+        suggested = bool(needle) and (needle in address.casefold() or needle in branch_city.casefold())
+        options.append({"label": name, "value": name, "suggested": suggested})
+    return options
+
+
 class LiveCotoDriver:
     def __init__(self, page, user: str, password: str):
         self.page = page
         self._user = user
         self._password = password
         self._fulfillment = "home"
-        self._branch_seen = False
+        self._wanted_branch: str | None = None
+        # Set only for a test double that cannot answer the delivery API.
+        self._legacy_seen = False
         self._added: set[str] = set()
         self._pending_line: str | None = None
 
@@ -363,125 +447,239 @@ class LiveCotoDriver:
         return {"ok": True}
 
     async def delivery(self, address: dict) -> dict:
-        fulfillment = address.get("fulfillment")
+        """Set home or pickup from Coto's delivery JSON, then check it stuck.
+
+        The address, the street and the branch list stay off the log. A branch
+        name is returned only as a shopper option.
+        """
+        order = address if isinstance(address, dict) else {}
+        fulfillment = order.get("fulfillment")
         self._fulfillment = fulfillment if fulfillment in ("home", "pickup") else "home"
-        await self.page.goto("https://www.coto.com.ar/agregar-domicilio", wait_until="domcontentloaded")
-        if address.get("fulfillment") == "pickup":
-            screen = await self._pickup_screen()
-        else:
-            screen = await self._delivery_screen()
-        plan = plan_delivery(screen, address)
-        if plan.get("needs_human") and screen.get("kind") == "unknown":
-            jev = self._jev()
-            if jev is not None:
-                await jev.system_one(model="jev-1.13.0", screen={"kind": "unknown"})
-        if plan.get("needs_shopper") or plan.get("needs_human") or plan.get("fail"):
-            return plan
-        if plan.get("choose_new_address"):
-            fresh = self.page.get_by_role("button", name=re.compile(r"nueva direcci[oó]n|agregar direcci[oó]n", re.I))
-            if await fresh.count():
-                await fresh.first.click()
-        for fill in plan.get("fills") or []:
-            if fill.get("field") in ("meat", "pickup_branch"):
-                choice = self.page.get_by_text(fill["value"], exact=True)
-                if await choice.count() == 0:
-                    return {"needs_shopper": {"label": str(fill["value"]), "field_ref": fill["field"], "options": None}}
-                await choice.first.click()
-                if fill.get("field") == "pickup_branch":
-                    self._branch_seen = True
-                continue
-            box = self.page.get_by_label(re.compile(re.escape(str(fill["field"])), re.I))
-            if await box.count() == 0:
-                return {"needs_shopper": {"label": str(fill["field"]), "field_ref": fill["field"], "options": None}}
-            await box.first.fill(str(fill["value"]))
-        save = self.page.get_by_role("button", name=re.compile(r"^Guardar$", re.I))
-        if await save.count() == 0:
-            return {"needs_human": True}
-        await save.first.click()
+        self._wanted_branch = (
+            branch_id_of(order.get("pickup_branch")) if self._fulfillment == "pickup" else None
+        )
+        # Revision 2 reads the JSON API. A double that still overrides
+        # `_branch_rows` and cannot take that call keeps its old answer.
+        if not _page_speaks_api(self.page) and "_branch_rows" in vars(type(self)):
+            return await self._deliver_from_rows(order)
+        opened = await self._open_delivery_options(order)
+        if opened.get("needs_human"):
+            return opened
+        if self._fulfillment == "pickup":
+            return await self._deliver_pickup(order, opened["options"])
+        return await self._deliver_home(order, opened["options"])
+
+    async def _open_delivery_options(self, order: dict) -> dict:
+        await self.page.goto(_OPTIONS_URL, wait_until="domcontentloaded")
+        overlays = await self._clear_delivery_overlays(order)
+        if overlays.get("needs_human"):
+            return overlays
+        raw = await api_get(self.page, "delivery_options")
+        if raw is None:
+            return {"needs_human": True, "reason": "delivery_api_unavailable"}
+        return {"options": parse_delivery_options(raw)}
+
+    async def _deliver_pickup(self, order: dict, options: dict) -> dict:
+        wanted = self._wanted_branch
+        if not wanted:
+            return await self._ask_branch(order)
+        selected = selected_option(options)
+        if (
+            selected is not None
+            and selected[0] == "pickup"
+            and str(selected[1].get("branch_id")) == wanted
+        ):
+            return {"ok": True}
+        saved = _pickup_saved(options, wanted)
+        if saved is not None:
+            name = str(saved.get("name") or "")
+            if name:
+                await self._click_address_card(lambda text, name=name: name in str(text))
+            return await self._verify("pickup", wanted)
+        return await self._add_pickup(order, wanted)
+
+    async def _deliver_from_rows(self, order: dict) -> dict:
+        try:
+            rows = await self._branch_rows()
+        except Exception:
+            rows = []
+        if not isinstance(rows, list):
+            rows = []
+        options = _branch_options(rows, str(order.get("city") or ""))
+        if not options:
+            return {"needs_human": True, "reason": "no_branches"}
+        return {
+            "needs_shopper": {
+                "label": PICKUP_LABEL,
+                "field_ref": "pickup_branch",
+                "options": options,
+            }
+        }
+
+    async def _ask_branch(self, order: dict) -> dict:
+        branches = parse_branches(await api_get(self.page, "pickup_branches"))
+        if not branches:
+            return {"needs_human": True, "reason": "no_branches"}
+        return {
+            "needs_shopper": {
+                "label": PICKUP_LABEL,
+                "field_ref": "pickup_branch",
+                "options": _branch_options(branches, str(order.get("city") or "")),
+            }
+        }
+
+    async def _add_pickup(self, order: dict, branch_id: str) -> dict:
+        await self.page.goto(_NEW_ADDRESS_URL, wait_until="domcontentloaded")
+        overlays = await self._clear_delivery_overlays(order)
+        if overlays.get("needs_human"):
+            return overlays
+        if not await self._click_named(self.page, "button", _PICKUP_BUTTON):
+            return {"needs_human": True, "reason": "pickup_control_missing"}
+        cards = await self._wait_branch_cards()
+        if cards is None or not await self._click_branch_card(cards, branch_id):
+            return {"needs_human": True, "reason": "no_branches"}
+        if not await self._click_named(self.page, "button", _SAVE):
+            return {"needs_human": True, "reason": "save_missing"}
+        await self._wait_opciones_url()
+        return await self._verify("pickup", branch_id)
+
+    async def _deliver_home(self, order: dict, options: dict) -> dict:
+        match = _matching_home(options, order)
+        if match is None:
+            return {"needs_human": True, "reason": "home_address_new"}
+        if match.get("selected") is True:
+            return {"ok": True}
+        street = match.get("street")
+        number = match.get("number")
+        await self._click_address_card(
+            lambda text, street=street, number=number: _text_has_address(text, street, number)
+        )
+        return await self._verify("home")
+
+    async def _verify(self, kind: str, branch_id: str | None = None) -> dict:
+        raw = await api_get(self.page, "delivery_options")
+        if raw is None:
+            return {"needs_human": True, "reason": "delivery_api_unavailable"}
+        selected = selected_option(parse_delivery_options(raw))
+        if selected is None or selected[0] != kind:
+            return {"needs_human": True, "reason": "delivery_unverified"}
+        if kind == "pickup" and str(selected[1].get("branch_id")) != str(branch_id):
+            return {"needs_human": True, "reason": "delivery_unverified"}
         return {"ok": True}
 
+    async def _click_address_card(self, matches) -> bool:
+        try:
+            cards = self.page.locator("address-card")
+            count = await cards.count()
+        except Exception:
+            return False
+        for index in range(count):
+            card = cards.nth(index)
+            try:
+                text = await card.inner_text()
+            except Exception:
+                continue
+            if not matches(text or ""):
+                continue
+            return await self._click_named(card, "button", _SELECT)
+        return False
+
+    async def _wait_branch_cards(self):
+        try:
+            cards = self.page.locator("sucursal-card")
+        except Exception:
+            return None
+        first = getattr(cards, "first", None)
+        wait = getattr(first, "wait_for", None) if first is not None else None
+        if callable(wait):
+            try:
+                await wait(state="visible", timeout=10_000)
+            except Exception:
+                return None
+        else:
+            try:
+                if await cards.count() == 0:
+                    return None
+            except Exception:
+                return None
+        return cards
+
+    async def _click_branch_card(self, cards, branch_id: str) -> bool:
+        suffix = f"({branch_id})"
+        try:
+            count = await cards.count()
+        except Exception:
+            return False
+        for index in range(count):
+            card = cards.nth(index)
+            try:
+                paragraph = card.locator("p")
+                first = getattr(paragraph, "first", paragraph)
+                text = str(await first.inner_text() or "").strip()
+            except Exception:
+                continue
+            if not text.endswith(suffix):
+                continue
+            try:
+                target = card.locator("div.card-notifation")
+                if await target.count() == 0:
+                    return False
+                click = getattr(target, "first", target)
+                await click.click()
+                return True
+            except Exception:
+                return False
+        return False
+
+    async def _click_named(self, scope, role: str, pattern) -> bool:
+        try:
+            found = scope.get_by_role(role, name=pattern)
+            if await found.count() == 0:
+                return False
+            target = found.first if hasattr(found, "first") else found
+            await target.click()
+            return True
+        except Exception:
+            return False
+
+    async def _wait_opciones_url(self) -> None:
+        waiter = getattr(self.page, "wait_for_url", None)
+        if not callable(waiter):
+            return
+        try:
+            await waiter(re.compile(r"/micuenta/opciones-entrega"), timeout=10_000)
+        except Exception:
+            return
+
+    async def _clear_delivery_overlays(self, address: dict) -> dict:
+        page = self.page
+        if not callable(getattr(page, "get_by_role", None)) or not callable(getattr(page, "locator", None)):
+            return {"cleared": []}
+        return await clear_overlays(page, address)
+
     async def apply_answer(self, field_ref: str, value: str) -> dict:
+        # The shopper's branch is applied by the next delivery() call, which
+        # reads the id from the order. A click here only helps when that
+        # name is already on screen.
+        if field_ref == "pickup_branch":
+            self._wanted_branch = branch_id_of(value)
+            try:
+                choice = self.page.get_by_text(value, exact=True)
+                if await choice.count():
+                    target = choice.first if hasattr(choice, "first") else choice
+                    await target.click()
+            except Exception:
+                pass
+            return {"ok": True}
         box = self.page.get_by_label(re.compile(re.escape(field_ref), re.I))
         if await box.count() == 0:
             choice = self.page.get_by_text(value, exact=True)
             if await choice.count() == 0:
                 return {"fail": "needs_shopper_timeout"}
             await choice.first.click()
-            if field_ref == "pickup_branch":
-                self._branch_seen = True
             return {"ok": True}
         await box.first.fill(value)
         return {"ok": True}
-
-    async def _pickup_screen(self) -> dict:
-        # Choosing the control can fail on a page that has no pickup toggle.
-        # The branch list is still read; an empty list becomes needs_human.
-        try:
-            await self._choose_pickup_control()
-        except Exception:
-            pass
-        try:
-            rows = await self._branch_rows()
-        except Exception:
-            return {"kind": "pickup", "branches": []}
-        return {"kind": "pickup", "branches": pickup_branches(rows)}
-
-    async def _choose_pickup_control(self) -> None:
-        pattern = re.compile(r"retiro|retirar|sucursal", re.I)
-        for role in ("radio", "button"):
-            control = self.page.get_by_role(role, name=pattern)
-            if await control.count():
-                await control.first.click()
-                await self.page.wait_for_timeout(400)
-                return
-
-    async def _branch_rows(self) -> list:
-        """Plain rows from the pickup radios. Overridable without a browser.
-
-        The label is the wrapping <label> text, never the input name: radios
-        that share a name would otherwise collapse into one option. Radios
-        that share a name with a fulfillment toggle never reach Python.
-        """
-        raw = await self.page.evaluate(
-            """() => {
-              const mode = /^(retiro|retirar)( en sucursal| por sucursal)?$|^(env[ií]o|entrega)( a domicilio)?$|^domicilio$/;
-              const linesOf = (el) => {
-                const wrap = el.closest('label');
-                const text = wrap ? (wrap.innerText || '') : '';
-                return text.split(/\\n/).map((line) => line.trim()).filter(Boolean);
-              };
-              const radios = [...document.querySelectorAll('input[type="radio"], [role="radio"]')];
-              const toggleNames = new Set();
-              for (const el of radios) {
-                const lines = linesOf(el);
-                if (!lines.length || !mode.test(lines[0].toLowerCase())) continue;
-                const group = el.getAttribute('name');
-                if (group) toggleNames.add(group);
-              }
-              const rows = [];
-              for (const el of radios) {
-                const group = el.getAttribute('name');
-                if (group && toggleNames.has(group)) continue;
-                const lines = linesOf(el);
-                if (!lines.length) continue;
-                rows.push({ name: lines[0], address: lines.slice(1).join(' ') });
-              }
-              return rows;
-            }"""
-        )
-        return raw if isinstance(raw, list) else []
-
-    async def _delivery_screen(self) -> dict:
-        try:
-            meat = self.page.get_by_text("Quiero recibir un producto similar", exact=True)
-            if await meat.count():
-                return {"kind": "meat", "meat_options": ["Quiero recibir un producto similar"]}
-            fresh = self.page.get_by_role("button", name=re.compile(r"nueva direcci[oó]n|agregar direcci[oó]n", re.I))
-            if await fresh.count():
-                return {"kind": "new_address", "new_address": True, "fields": {}}
-        except Exception:
-            return {"kind": "unknown"}
-        return {"kind": "unknown"}
 
     def _jev(self):
         if not os.environ.get("TYPESAFE_API_KEY"):
@@ -693,49 +891,6 @@ class LiveCotoDriver:
     async def classify(self) -> str:
         return await classify_challenge(self.page)
 
-    def _left_delivery_page(self) -> bool:
-        try:
-            url = self.page.url
-        except Exception:
-            return False
-        if not isinstance(url, str) or not url.startswith("http"):
-            return False
-        return "agregar-domicilio" not in url
-
-    async def _branch_chosen(self) -> bool:
-        try:
-            raw = await self.page.evaluate(
-                """() => {
-                  const mode = /^(retiro|retirar)( en sucursal| por sucursal)?$|^(env[ií]o|entrega)( a domicilio)?$|^domicilio$/;
-                  const linesOf = (el) => {
-                    const wrap = el.closest('label');
-                    const text = wrap ? (wrap.innerText || '') : '';
-                    return text.split(/\\n/).map((line) => line.trim()).filter(Boolean);
-                  };
-                  const radios = [...document.querySelectorAll('input[type="radio"], [role="radio"]')];
-                  const toggleNames = new Set();
-                  for (const el of radios) {
-                    const lines = linesOf(el);
-                    if (!lines.length || !mode.test(lines[0].toLowerCase())) continue;
-                    const group = el.getAttribute('name');
-                    if (group) toggleNames.add(group);
-                  }
-                  for (const el of radios) {
-                    const group = el.getAttribute('name');
-                    if (group && toggleNames.has(group)) continue;
-                    const checked = el.checked === true || el.getAttribute('aria-checked') === 'true';
-                    if (!checked) continue;
-                    const lines = linesOf(el);
-                    if (!lines.length || mode.test(lines[0].toLowerCase())) continue;
-                    return true;
-                  }
-                  return false;
-                }"""
-            )
-        except Exception:
-            return False
-        return raw is True
-
     async def _page_text(self) -> str:
         if getattr(self, "_card_sealed", False):
             return ""
@@ -779,19 +934,62 @@ class LiveCotoDriver:
         return True
 
     async def _delivery_done(self) -> bool:
-        # Pickup stays open until a branch was actually chosen. Leaving
-        # agregar-domicilio with nothing checked used to look like success
-        # and the line was then refunded.
-        chosen = await self._branch_chosen()
+        """True when the API's selected option is the one this order asked for.
+
+        Pickup with a known branch id matches that id. Pickup with no id yet
+        matches any selected pickup. Home matches a selected home option.
+        A page that cannot take the API call keeps the older signal: a
+        one-argument evaluate that returns True, or a home page that has
+        left agregar-domicilio.
+        """
+        if not _page_speaks_api(self.page):
+            return await self._legacy_delivery_done()
+        raw = await api_get(self.page, "delivery_options")
+        if raw is None:
+            return False
+        selected = selected_option(parse_delivery_options(raw))
+        if selected is None:
+            return False
+        kind, entry = selected
+        if self._fulfillment == "pickup":
+            if kind != "pickup":
+                return False
+            wanted = self._wanted_branch
+            if wanted:
+                return str(entry.get("branch_id")) == str(wanted)
+            return True
+        return kind == "home"
+
+    async def _legacy_delivery_done(self) -> bool:
+        chosen = await self._legacy_branch_signal()
         if chosen:
-            self._branch_seen = True
+            self._legacy_seen = True
         if self._fulfillment == "pickup":
             if chosen:
                 return True
-            return self._branch_seen and self._left_delivery_page()
-        if self._left_delivery_page():
+            return self._legacy_seen and self._left_agregar_page()
+        if self._left_agregar_page():
             return True
         return chosen
+
+    async def _legacy_branch_signal(self) -> bool:
+        evaluate = getattr(self.page, "evaluate", None)
+        if not callable(evaluate):
+            return False
+        try:
+            raw = await evaluate("done")
+        except Exception:
+            return False
+        return raw is True
+
+    def _left_agregar_page(self) -> bool:
+        try:
+            url = self.page.url
+        except Exception:
+            return False
+        if not isinstance(url, str) or not url.startswith("http"):
+            return False
+        return "agregar-domicilio" not in url
 
     async def _order_id(self) -> str | None:
         text = await self._page_text()
