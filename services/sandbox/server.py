@@ -161,7 +161,7 @@ _FIELD_CODE = {
     "exp_year": "invalid_card", "holder": "invalid_card", "kind": "invalid_card",
     "code": "invalid_code", "challenge_id": "invalid_challenge",
     "name": "invalid_item", "quantity": "invalid_item", "sku": "invalid_item", "url": "invalid_item", "items": "invalid_item",
-    "flow": "invalid_flow", "mode": "invalid_flow",
+    "flow": "invalid_flow", "mode": "invalid_flow", "to": "invalid_control",
     "order_id": "invalid_order", "buyer": "invalid_order", "escrow_deadline": "invalid_order",
 }
 
@@ -184,8 +184,12 @@ def auth(authorization: str = Header(default="")) -> None:
 
 
 def view(job: dict) -> dict:
+    from coto_control import control_state
     from coto_real import public_job
-    return public_job(job)
+
+    shown = public_job(job)
+    shown["control"] = control_state(job)
+    return shown
 
 
 async def worker() -> None:
@@ -419,6 +423,41 @@ async def resume(job_id: str, admin: str | None = None, authorization: str = Hea
     who = admin if admin else "unknown"
     print(f"viewer=resume job={job_id} admin={who} result={result}", flush=True)
     return {"result": result}
+
+
+class ControlIn(BaseModel):
+    # A 422 names the field, never the body the admin sent.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    to: Literal["human", "agent"]
+
+
+@app.post("/jobs/{job_id}/control", dependencies=[Depends(auth)])
+async def job_control(
+    job_id: str,
+    body: ControlIn,
+    admin: str | None = None,
+    authorization: str = Header(default=""),
+) -> dict:
+    """Hand the Coto browser to a person, or back to the agent.
+
+    The response is the result plus the three control-view fields. It never
+    carries the job, a ticket, or a URL.
+    """
+    auth(authorization)
+    from coto_control import control_view, request_handback, request_takeover
+    from coto_real import _ADMIN_STAMP
+
+    if admin is not None and _ADMIN_STAMP.fullmatch(admin) is None:
+        raise HTTPException(422, "invalid admin")
+    job = jobs.get(job_id)
+    if body.to == "human":
+        result = request_takeover(job, admin)
+    else:
+        result = request_handback(job, admin)
+    who = admin if admin else "unknown"
+    print(f"viewer=control job={job_id} to={body.to} admin={who} result={result}", flush=True)
+    return {"result": result, **control_view(job)}
 
 
 @app.post("/jobs/{job_id}/answer", dependencies=[Depends(auth)])

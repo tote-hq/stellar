@@ -3,8 +3,81 @@
 import { use, useEffect, useRef, useState } from 'react';
 
 import styles from '../../admin.module.css';
+import { controlView, type OperatorControl } from '../../../../lib/admin/control-view.ts';
 import { applyViewerEvent, type ViewerPhase } from '../../../../lib/admin/loading.ts';
 import { VIEWER_BLANK_NOTE, viewerConnectMessage, viewerFrameReady, viewerLoadNote, viewerReadyFromFrame } from '../../../../lib/admin/viewer-connect.ts';
+
+/**
+ * The admin plate stays a light chip in either color scheme, same ink as the
+ * loading line, so the badge text stays AA when the OS is dark. Tone is a
+ * bar beside the words, never the only signal.
+ */
+const CONTROL_CSS = `
+.admin-control-plate {
+  margin: 12px 0;
+  padding: 12px;
+  background: #fafaf7;
+  color: #2a1a14;
+  border: 1px solid #c4b5a8;
+  border-radius: 12px;
+}
+.admin-control-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  margin: 0 0 8px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: #fafaf7;
+  color: #2a1a14;
+  border: 1px solid #a8a29e;
+  font-weight: 700;
+}
+.admin-control-badge[data-tone="agent"] { box-shadow: inset 4px 0 0 #166534; border-color: #166534; }
+.admin-control-badge[data-tone="human"] { box-shadow: inset 4px 0 0 #1e3a8a; border-color: #1e3a8a; }
+.admin-control-note { margin: 0 0 8px; }
+.admin-control-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.admin-control-actions button {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 12px;
+  background: #2a1a14;
+  color: #fafaf7;
+  border: 1px solid #2a1a14;
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 700;
+}
+.admin-control-actions button:disabled {
+  background: #fafaf7;
+  color: #44403c;
+  border-color: #44403c;
+}
+.admin-control-actions button:focus-visible {
+  outline: 2px solid #1e3a8a;
+  outline-offset: 2px;
+}
+@media (prefers-color-scheme: dark) {
+  .admin-control-plate,
+  .admin-control-badge,
+  .admin-control-actions button:disabled {
+    background: #fafaf7;
+    color: #2a1a14;
+  }
+  .admin-control-actions button:disabled { color: #44403c; }
+  .admin-control-actions button {
+    background: #2a1a14;
+    color: #fafaf7;
+  }
+}
+`;
+
+type ControlSnap = { control: OperatorControl; phase: string | null };
+
+function readControl(body: { control?: unknown; phase?: unknown }): ControlSnap {
+  const control = body.control === 'agent' || body.control === 'human' ? body.control : null;
+  return { control, phase: typeof body.phase === 'string' ? body.phase : null };
+}
 
 /** A little longer than the server's viewer fetch, so a slow sandbox still answers. */
 const VIEWER_OPEN_MS = 8_000;
@@ -23,6 +96,8 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
   const [screenNote, setScreenNote] = useState<string | null>(null);
   const [viewer, setViewer] = useState<ViewerPhase>('idle');
   const [resumeNote, setResumeNote] = useState<string | null>(null);
+  const [controlSnap, setControlSnap] = useState<ControlSnap>({ control: null, phase: null });
+  const [controlPending, setControlPending] = useState(false);
   const frame = useRef<HTMLIFrameElement>(null);
   const pending = useRef<{ url: string; jobId: string; ticket: string } | null>(null);
   const srcSetAt = useRef<number | null>(null);
@@ -73,6 +148,26 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
     }, 6_000);
     return () => window.clearTimeout(handle);
   }, [src]);
+
+  useEffect(() => {
+    let gone = false;
+    const load = () => {
+      void fetch(`/api/admin/orders/${id}/control`, { cache: 'no-store' })
+        .then(async (res) => {
+          if (!res.ok || gone) return;
+          const body = (await res.json()) as { control?: unknown; phase?: unknown };
+          if (gone) return;
+          setControlSnap(readControl(body));
+        })
+        .catch(() => {});
+    };
+    load();
+    const handle = window.setInterval(load, 2000);
+    return () => {
+      gone = true;
+      window.clearInterval(handle);
+    };
+  }, [id]);
 
   function openViewer() {
     setScreenNote(null);
@@ -134,8 +229,28 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
       });
   }
 
+  function sendControl(to: 'human' | 'agent') {
+    setControlPending(true);
+    void fetch(`/api/admin/orders/${id}/control`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
+      body: JSON.stringify({ to }),
+    })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const body = (await res.json()) as { control?: unknown; phase?: unknown };
+        setControlSnap(readControl(body));
+      })
+      .finally(() => setControlPending(false));
+  }
+
+  const view = controlView(controlSnap, controlPending);
+  const take = view.buttons.find((button) => button.testId === 'admin-take-control');
+  const handBack = view.buttons.find((button) => button.testId === 'admin-hand-back');
+
   return (
     <main data-testid="admin-order" style={{ maxWidth: 40 * 16, margin: '2rem auto', fontFamily: 'system-ui, sans-serif' }}>
+      <style>{CONTROL_CSS}</style>
       <h1>Pedido</h1>
       <p>{id}</p>
       <form
@@ -207,6 +322,28 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
           {screenNote}
         </p>
       ) : null}
+      <section className="admin-control-plate" aria-label="Control de la compra">
+        <p data-testid="admin-control-badge" data-tone={view.tone ?? 'none'} className="admin-control-badge">
+          {view.badge}
+        </p>
+        {view.note ? (
+          <p role="status" className="admin-control-note">
+            {view.note}
+          </p>
+        ) : null}
+        <div className="admin-control-actions">
+          {take ? (
+            <button type="button" data-testid="admin-take-control" disabled={!take.enabled} onClick={() => sendControl('human')}>
+              Tomar control
+            </button>
+          ) : null}
+          {handBack ? (
+            <button type="button" data-testid="admin-hand-back" disabled={!handBack.enabled} onClick={() => sendControl('agent')}>
+              Devolver al agente
+            </button>
+          ) : null}
+        </div>
+      </section>
       {src ? (
         <iframe
           ref={frame}
