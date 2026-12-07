@@ -64,9 +64,9 @@ export interface AcquireArgs {
 }
 
 export type AcquireResult =
-  | { kind: 'acquired'; accountId: string; capRemainingCentavos: number }
-  | { kind: 'queued'; position: number }
-  | { kind: 'refund'; reason: 'margin' | 'off'; orderIds: string[] };
+  | { kind: 'acquired'; accountId: string; capRemainingCentavos: number; expiredOrderIds?: string[] }
+  | { kind: 'queued'; position: number; expiredOrderIds?: string[] }
+  | { kind: 'refund'; reason: 'margin' | 'off'; orderIds: string[]; expiredOrderIds?: string[] };
 
 export interface ReleaseResult {
   refundOrderIds: string[];
@@ -428,18 +428,45 @@ function outOfMargin(deadlineMs: number | undefined, now: number): boolean {
   return deadlineMs - now < HEAD_MARGIN_MS;
 }
 
+/**
+ * Drops every queued order promote() would drop: less than {@link HEAD_MARGIN_MS}
+ * left before the escrow deadline. Returns those order ids.
+ */
+function pruneExpired(chain: OperatorChain, now: number): string[] {
+  const dropped: string[] = [];
+  for (const row of sorted(chain)) {
+    if (!outOfMargin(row.deadlineMs, now)) continue;
+    dropQueued(chain, row.orderId);
+    dropped.push(row.orderId);
+    console.error(`[operator-pool] queue=expired chain=${chain} order=${row.orderId.slice(0, 8)}`);
+  }
+  return dropped;
+}
+
 function acquired(row: PoolAccount, dailyCentavos: number, now: number): AcquireResult {
   return { kind: 'acquired', accountId: row.id, capRemainingCentavos: remaining(row, dailyCentavos, now) };
 }
 
+function withExpired(result: AcquireResult, expiredOrderIds: string[]): AcquireResult {
+  return { ...result, expiredOrderIds };
+}
+
 async function acquireLocked(chain: OperatorChain, orderId: string, args: AcquireArgs, now: number): Promise<AcquireResult> {
+  // This order is judged below. pruneExpired drops every other row that is
+  // already out of margin, so a dead head cannot keep a free account idle.
+  const pool = state();
+  const mine = pool.queue.find((row) => row.chain === chain && row.orderId === orderId);
+  if (mine) dropQueued(chain, orderId);
+  const expiredOrderIds = pruneExpired(chain, now);
+  if (mine) pool.queue.push(mine);
+  if (expiredOrderIds.length > 0) await saveQueue();
   const daily = args.dailyCentavos ?? 0;
   const held = await findHeld(orderId);
-  if (held) return acquired(held, daily, now);
+  if (held) return withExpired(acquired(held, daily, now), expiredOrderIds);
   if (someoneAhead(chain, orderId)) {
     const position = enqueue(chain, orderId, args, now);
     await saveQueue();
-    return { kind: 'queued', position };
+    return withExpired({ kind: 'queued', position }, expiredOrderIds);
   }
   const queued = state().queue.find((row) => row.chain === chain && row.orderId === orderId);
   const deadline = queued?.deadlineMs ?? args.deadlineMs;
@@ -449,21 +476,21 @@ async function acquireLocked(chain: OperatorChain, orderId: string, args: Acquir
     if (await hasFree(chain, args.reportedIds)) {
       dropQueued(chain, orderId);
       await saveQueue();
-      return { kind: 'refund', reason: 'margin', orderIds: [orderId] };
+      return withExpired({ kind: 'refund', reason: 'margin', orderIds: [orderId] }, expiredOrderIds);
     }
     const position = enqueue(chain, orderId, args, now);
     await saveQueue();
-    return { kind: 'queued', position };
+    return withExpired({ kind: 'queued', position }, expiredOrderIds);
   }
   const row = await claim(chain, orderId, args.reportedIds, now);
   if (row) {
     dropQueued(chain, orderId);
     await saveQueue();
-    return acquired(row, daily, now);
+    return withExpired(acquired(row, daily, now), expiredOrderIds);
   }
   const position = enqueue(chain, orderId, args, now);
   await saveQueue();
-  return { kind: 'queued', position };
+  return withExpired({ kind: 'queued', position }, expiredOrderIds);
 }
 
 export async function acquire(chain: OperatorChain, orderId: string, args: AcquireArgs): Promise<AcquireResult> {
@@ -491,7 +518,8 @@ export async function acquire(chain: OperatorChain, orderId: string, args: Acqui
 }
 
 async function promote(chain: OperatorChain, reportedIds: readonly string[], now: number, dailyCentavos: number): Promise<ReleaseResult> {
-  const refundOrderIds: string[] = [];
+  const refundOrderIds = pruneExpired(chain, now);
+  if (refundOrderIds.length > 0) await saveQueue();
   while (true) {
     const head = sorted(chain)[0];
     if (!head) {

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { AdminHeader } from '../AdminHeader.tsx';
 import styles from '../admin.module.css';
-import { consoleChainState, panelState } from '../../../lib/admin/loading.ts';
+import { consoleChainState, nextWaitDraft, panelState } from '../../../lib/admin/loading.ts';
 import {
   accountDetail,
   accountName,
@@ -110,7 +110,8 @@ export default function OperatorConsole() {
         coto: next.modes?.coto.mode ?? 'off',
       });
       const minutes = String(next.modes?.coto.operatorWaitMinutes ?? 30);
-      setWaitMinutes((current) => (current === waitSeen.current ? minutes : current));
+      const seen = waitSeen.current;
+      setWaitMinutes((current) => nextWaitDraft(current, seen, minutes));
       waitSeen.current = minutes;
     };
     void pull();
@@ -189,7 +190,9 @@ export default function OperatorConsole() {
       setError('Esa espera no es válida.');
       return;
     }
-    waitSeen.current = String(minutes);
+    const saved = String(minutes);
+    waitSeen.current = saved;
+    setWaitMinutes(saved);
   }
 
   const challenges = [...(body.challenges ?? [])].sort((a, b) => a.expires_at - b.expires_at);

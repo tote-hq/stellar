@@ -20,6 +20,15 @@ export function panelState(answered: boolean, count: number): 'loading' | 'empty
 }
 
 /**
+ * The operator-wait field shows the server value while it still matches the
+ * last value the poll wrote. A draft the admin typed is left alone.
+ * `seen` is the ref captured before the updater runs.
+ */
+export function nextWaitDraft(current: string, seen: string, server: string): string {
+  return current === seen ? server : current;
+}
+
+/**
  * idle → opening on Abrir, opening → ready on the frame's ready message,
  * opening → failed when {@link viewerLoadNote} has a note.
  */

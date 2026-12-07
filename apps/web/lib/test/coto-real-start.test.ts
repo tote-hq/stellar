@@ -243,4 +243,173 @@ describe('coto real start', () => {
       __setCotoAdmitForTests({ flags: null });
     }
   });
+
+  it('refunds an expired queued order with no outcome and no job once', async () => {
+    const head = '26af20aa' + 'ab'.repeat(28);
+    const orderId = 'b1'.repeat(32);
+    const refunds: string[] = [];
+    await seedStaleHeads([head]);
+    await checkoutStore().set(recordFor(head));
+    const { startCotoRealCheckout, __setCotoRealStartForTests } = await import('../checkout/coto-real-start.ts');
+    __setCotoRealStartForTests({
+      readOrder: async () => openOrder(),
+      catalog: async () => null,
+      refund: async (id) => {
+        refunds.push(id);
+        return 'sig';
+      },
+      starter: async () => 'job-after-expired',
+    });
+    try {
+      const rec = recordFor(orderId);
+      const res = await startCotoRealCheckout(rec, 'sig');
+      assert.equal(res.status, 200);
+      assert.deepEqual(refunds, [head]);
+      assert.equal(rec.jobId, 'job-after-expired');
+      const stored = await checkoutStore().get(head);
+      assert.equal(stored?.outcome, 'refunded');
+      assert.equal(stored?.jobId, undefined);
+    } finally {
+      await clearOperatorFixtures();
+    }
+  });
+
+  it('does not refund an expired queued order that already has an outcome or a job', async () => {
+    const withOutcome = '26af20bb' + 'cd'.repeat(28);
+    const withJob = '26af20cc' + 'ef'.repeat(28);
+    const orderId = 'b2'.repeat(32);
+    const refunds: string[] = [];
+    await seedStaleHeads([withOutcome, withJob]);
+    await checkoutStore().set(recordFor(withOutcome, { outcome: 'refunded' }));
+    await checkoutStore().set(recordFor(withJob, { jobId: 'job-existing' }));
+    const { startCotoRealCheckout, __setCotoRealStartForTests } = await import('../checkout/coto-real-start.ts');
+    __setCotoRealStartForTests({
+      readOrder: async () => openOrder(),
+      catalog: async () => null,
+      refund: async (id) => {
+        refunds.push(id);
+        return 'sig';
+      },
+      starter: async () => 'job-after-guard',
+    });
+    try {
+      const rec = recordFor(orderId);
+      const res = await startCotoRealCheckout(rec, 'sig');
+      assert.equal(res.status, 200);
+      assert.deepEqual(refunds, []);
+      assert.equal(rec.jobId, 'job-after-guard');
+      const outcomeRow = await checkoutStore().get(withOutcome);
+      const jobRow = await checkoutStore().get(withJob);
+      assert.equal(outcomeRow?.outcome, 'refunded');
+      assert.equal(outcomeRow?.jobId, undefined);
+      assert.equal(jobRow?.jobId, 'job-existing');
+      assert.equal(jobRow?.outcome, undefined);
+    } finally {
+      await clearOperatorFixtures();
+    }
+  });
+
+  it('a refund that throws does not fail the start', async () => {
+    const head = '26af20dd' + 'ab'.repeat(28);
+    const orderId = 'b3'.repeat(32);
+    const logs: string[] = [];
+    const previous = console.error;
+    console.error = (...args: unknown[]) => {
+      logs.push(args.map((part) => String(part)).join(' '));
+    };
+    await seedStaleHeads([head]);
+    await checkoutStore().set(recordFor(head));
+    const { startCotoRealCheckout, __setCotoRealStartForTests } = await import('../checkout/coto-real-start.ts');
+    const thrown = new Error('escrow refund failed');
+    thrown.name = 'RefundFailed';
+    __setCotoRealStartForTests({
+      readOrder: async () => openOrder(),
+      catalog: async () => null,
+      refund: async () => {
+        throw thrown;
+      },
+      starter: async () => 'job-after-throw',
+    });
+    try {
+      const rec = recordFor(orderId);
+      const res = await startCotoRealCheckout(rec, 'sig');
+      assert.equal(res.status, 200);
+      assert.equal(rec.jobId, 'job-after-throw');
+      const body = await res.json() as { stage?: string };
+      assert.equal(body.stage, 'shopping');
+      assert.equal(logs.some((line) => line.includes('RefundFailed')), true);
+    } finally {
+      console.error = previous;
+      await clearOperatorFixtures();
+    }
+  });
 });
+
+function recordFor(orderId: string, over: Partial<CheckoutRecord> = {}): CheckoutRecord {
+  const rec = record();
+  rec.orderId = orderId;
+  rec.fulfillmentMode = { mode: 'operator' };
+  return { ...rec, ...over, orderId };
+}
+
+function openOrder() {
+  return {
+    buyer: BUYER,
+    status: 'open',
+    amount: 10_000_000n,
+    basketHash: BASKET,
+    deadline: Math.floor(Date.now() / 1000) + 7_200,
+  };
+}
+
+async function seedStaleHeads(orderIds: string[]): Promise<void> {
+  const { __resetOperatorPoolForTests, __seedOperatorAccountForTests, acquire } = await import('../checkout/operator-pool.ts');
+  const { __setConfigForTests } = await import('../config.ts');
+  delete process.env.SANDBOX_URL;
+  delete process.env.DATABASE_URL;
+  __resetOperatorPoolForTests();
+  __setConfigForTests({
+    checkout: {
+      coto: { mode: 'operator' },
+      caps: { coto: { per_order_centavos: 100_000_000, daily_centavos: 100_000_000 } },
+    },
+  });
+  const now = Date.now();
+  __seedOperatorAccountForTests({
+    id: 'coto-1',
+    chain: 'coto',
+    status: 'busy',
+    currentOrder: 'order-holder-stale',
+    pausedReason: null,
+    lockedAt: now,
+    spentOn: null,
+    spentCentavos: 0,
+  });
+  for (const orderId of orderIds) {
+    const queued = await acquire('coto', orderId, {
+      reportedIds: ['coto-1'],
+      now,
+      deadlineMs: now + 10 * 60 * 1000,
+    });
+    assert.equal(queued.kind, 'queued');
+  }
+  __seedOperatorAccountForTests({
+    id: 'coto-1',
+    chain: 'coto',
+    status: 'free',
+    currentOrder: null,
+    pausedReason: null,
+    lockedAt: null,
+    spentOn: null,
+    spentCentavos: 0,
+  });
+}
+
+async function clearOperatorFixtures(): Promise<void> {
+  const { __resetOperatorPoolForTests } = await import('../checkout/operator-pool.ts');
+  const { __setConfigForTests } = await import('../config.ts');
+  const { __setCotoRealStartForTests } = await import('../checkout/coto-real-start.ts');
+  __resetOperatorPoolForTests();
+  __setConfigForTests(null);
+  __setCotoRealStartForTests(null);
+}
