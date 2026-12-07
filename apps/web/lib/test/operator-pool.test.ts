@@ -525,6 +525,7 @@ describe('operator pool', { concurrency: 1 }, () => {
   it('finishFromRecord reads a closed checkout and skips an unknown payment', () => {
     assert.deepEqual(
       finishFromRecord(record({
+        orderId: 'order-finish-refunded',
         operatorAccountId: 'coto-1',
         outcome: 'refunded',
         payment: 'not_attempted',
@@ -533,6 +534,7 @@ describe('operator pool', { concurrency: 1 }, () => {
     );
     assert.deepEqual(
       finishFromRecord(record({
+        orderId: 'order-finish-settled',
         operatorAccountId: 'coto-1',
         outcome: 'settled',
         payment: 'placed',
@@ -542,6 +544,7 @@ describe('operator pool', { concurrency: 1 }, () => {
     );
     assert.equal(
       finishFromRecord(record({
+        orderId: 'order-finish-unknown',
         operatorAccountId: 'coto-1',
         outcome: 'refunded',
         payment: 'unknown',
@@ -550,6 +553,7 @@ describe('operator pool', { concurrency: 1 }, () => {
     );
     assert.equal(
       finishFromRecord(record({
+        orderId: 'order-finish-open',
         operatorAccountId: 'coto-1',
         payment: 'not_attempted',
       })),
@@ -557,6 +561,7 @@ describe('operator pool', { concurrency: 1 }, () => {
     );
     assert.equal(
       finishFromRecord(record({
+        orderId: 'order-finish-no-account',
         outcome: 'refunded',
         payment: 'not_attempted',
       })),
