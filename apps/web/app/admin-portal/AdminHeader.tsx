@@ -31,9 +31,12 @@ function Chip({ chain, chip }: { chain: ConsoleChain; chip?: ModeChip }) {
 export function AdminHeader({
   current,
   modes,
+  loading = false,
 }: {
   current: Place;
   modes?: { dia?: ModeChip; coto?: ModeChip };
+  /** Console chips stay on Cargando until the first challenges answer. */
+  loading?: boolean;
 }) {
   const chips = current === 'console';
   return (
@@ -48,8 +51,16 @@ export function AdminHeader({
       </nav>
       {chips ? (
         <div className={styles.chips}>
-          <Chip chain="coto" chip={modes?.coto} />
-          <Chip chain="dia" chip={modes?.dia} />
+          {loading ? (
+            <span className={styles.modeChip} data-testid="operator-loading">
+              Cargando…
+            </span>
+          ) : (
+            <>
+              <Chip chain="coto" chip={modes?.coto} />
+              <Chip chain="dia" chip={modes?.dia} />
+            </>
+          )}
         </div>
       ) : null}
     </header>

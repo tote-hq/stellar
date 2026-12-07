@@ -68,7 +68,10 @@ export async function GET(req: Request): Promise<Response> {
       caps: capsPanel(accounts, row.caps),
       modes: {
         dia: fulfillmentFor('dia', { row, manualAvailable: manual, operatorAvailable }),
-        coto: fulfillmentFor('coto', { row, manualAvailable: true, operatorAvailable }),
+        coto: {
+          ...fulfillmentFor('coto', { row, manualAvailable: true, operatorAvailable }),
+          operatorWaitMinutes: row.coto.operatorWaitMinutes,
+        },
       },
       queue: await listOperatorQueue(),
     },

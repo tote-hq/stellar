@@ -50,6 +50,34 @@ describe('coto real sandbox body', () => {
   });
 });
 
+describe('startCotoRealJob operator wait', () => {
+  it('sends operator_wait_ms equal to the configured minutes', async () => {
+    const { __setConfigForTests } = await import('../config.ts');
+    const { startCotoRealJob } = await import('../checkout/sandbox.ts');
+    __setConfigForTests({
+      checkout: { coto: { mode: 'operator', operator_wait_minutes: 45 } },
+    });
+    let sent: { operator_wait_ms?: number } | undefined;
+    const fetchMock = mock.method(globalThis, 'fetch', async (_input: unknown, init?: RequestInit) => {
+      sent = JSON.parse(String(init?.body)) as { operator_wait_ms?: number };
+      return Response.json({ job_id: 'job-wait' });
+    });
+    try {
+      const id = await startCotoRealJob(
+        'a'.repeat(64),
+        [{ name: 'Leche', quantity: 1, sku: 'sku-1' }],
+        { fulfillment: 'pickup', city: 'CABA' },
+        { NODE_ENV: 'test', SANDBOX_URL: 'https://sandbox.example', SANDBOX_TOKEN: 'tok' },
+      );
+      assert.equal(id, 'job-wait');
+      assert.equal(sent?.operator_wait_ms, 45 * 60_000);
+    } finally {
+      fetchMock.mock.restore();
+      __setConfigForTests(null);
+    }
+  });
+});
+
 describe('readCotoViewer', () => {
   const env = { NODE_ENV: 'test' as const, SANDBOX_URL: 'https://sandbox.example/sandbox', SANDBOX_TOKEN: 'tok' };
 

@@ -127,6 +127,20 @@ describe('coto-real quote gates', () => {
     assert.equal(body.timeoutSecs, 7200);
   });
 
+  it('locks for 7200s at 30 minutes and 9000s at 60', async () => {
+    const caps = { coto: { per_order_centavos: 100_000_000, daily_centavos: 100_000_000 } };
+    const half = await post({ postalCode: POSTAL, city: 'CABA', fulfillment: 'pickup' }, snapshotTurn(), {
+      checkout: { coto: { mode: 'operator', operator_wait_minutes: 30 }, caps },
+    });
+    assert.equal(half.status, 200);
+    assert.equal((await half.json()).timeoutSecs, 7200);
+    const hour = await post({ postalCode: POSTAL, city: 'CABA', fulfillment: 'pickup' }, snapshotTurn(), {
+      checkout: { coto: { mode: 'operator', operator_wait_minutes: 60 }, caps },
+    });
+    assert.equal(hour.status, 200);
+    assert.equal((await hour.json()).timeoutSecs, 9000);
+  });
+
   it('quotes past a missing Día snapshot and does not ask to compare again', async () => {
     const res = await post({ postalCode: POSTAL, city: 'CABA', fulfillment: 'pickup' }, undefined);
     assert.equal(res.status, 200);

@@ -2,7 +2,9 @@
 
 import { use, useEffect, useRef, useState } from 'react';
 
-import { viewerConnectMessage, viewerFrameReady, viewerLoadNote, viewerReadyFromFrame } from '../../../../lib/admin/viewer-connect.ts';
+import styles from '../../admin.module.css';
+import { applyViewerEvent, type ViewerPhase } from '../../../../lib/admin/loading.ts';
+import { VIEWER_BLANK_NOTE, viewerConnectMessage, viewerFrameReady, viewerLoadNote, viewerReadyFromFrame } from '../../../../lib/admin/viewer-connect.ts';
 
 /** A little longer than the server's viewer fetch, so a slow sandbox still answers. */
 const VIEWER_OPEN_MS = 8_000;
@@ -19,6 +21,7 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
   const [src, setSrc] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [screenNote, setScreenNote] = useState<string | null>(null);
+  const [viewer, setViewer] = useState<ViewerPhase>('idle');
   const [resumeNote, setResumeNote] = useState<string | null>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const pending = useRef<{ url: string; jobId: string; ticket: string } | null>(null);
@@ -50,6 +53,7 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
       }
       if (!waiting) return;
       readyAt.current = Date.now();
+      setViewer((phase) => applyViewerEvent(phase, 'ready'));
       const { origin, message } = viewerConnectMessage(waiting.url, waiting.jobId, waiting.ticket);
       frame.current?.contentWindow?.postMessage(message, origin);
       pending.current = null;
@@ -62,13 +66,17 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
     if (!src) return;
     const handle = window.setTimeout(() => {
       const note = viewerLoadNote(readyAt.current, srcSetAt.current, Date.now());
-      if (note) setScreenNote(note);
+      if (note) {
+        setScreenNote(note);
+        setViewer((phase) => applyViewerEvent(phase, 'note'));
+      }
     }, 6_000);
     return () => window.clearTimeout(handle);
   }, [src]);
 
   function openViewer() {
     setScreenNote(null);
+    setViewer((phase) => applyViewerEvent(phase, 'open'));
     void fetch(`/api/admin/orders/${id}/viewer`, { cache: 'no-store', signal: AbortSignal.timeout(VIEWER_OPEN_MS) })
       .then(async (res) => {
         if (!res.ok) return { failed: true as const, body: null };
@@ -81,6 +89,7 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
           pending.current = null;
           setSrc('');
           setScreenNote(viewerNote(body?.reason, got.failed));
+          setViewer((phase) => applyViewerEvent(phase, 'note'));
           return;
         }
         setScreenNote(null);
@@ -102,6 +111,7 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
         pending.current = null;
         setSrc('');
         setScreenNote('La pantalla no respondió. Probá de nuevo.');
+        setViewer((phase) => applyViewerEvent(phase, 'note'));
       });
   }
 
@@ -179,7 +189,20 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
           {resumeNote}
         </p>
       ) : null}
-      {screenNote ? (
+      {viewer === 'opening' ? (
+        <p role="status" data-testid="admin-viewer-loading" className={styles.loadingLine}>
+          <span className={styles.spinner} aria-hidden="true" />
+          Abriendo la pantalla…
+        </p>
+      ) : null}
+      {viewer === 'failed' && screenNote === VIEWER_BLANK_NOTE ? (
+        <p role="status" data-testid="admin-viewer-failed" className={styles.loadingLine}>
+          {screenNote}{' '}
+          <button type="button" style={{ minHeight: 44, minWidth: 44 }} onClick={openViewer}>
+            Reconectar
+          </button>
+        </p>
+      ) : screenNote ? (
         <p role="status" data-testid="admin-viewer-status">
           {screenNote}
         </p>

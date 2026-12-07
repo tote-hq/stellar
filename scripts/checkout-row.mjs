@@ -14,6 +14,7 @@ export const CHECKOUT_PATHS = new Set([
   'dia.flow',
   'dia.home_minimum_centavos',
   'coto.home_minimum_centavos',
+  'coto.operator_wait_minutes',
   'mock_fail',
   'dual_demo',
   'caps.coto.per_order_centavos',
@@ -29,6 +30,11 @@ function isRecord(value) {
 /** Same rule as apps/web/lib/config.ts. 0 is a real floor (no goods minimum), so a bad value is refused rather than stored as 0. */
 export function isHomeFloor(value) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** A stored wait. The reader clamps; a write outside 5..60 is refused. */
+function isOperatorWait(value) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 5 && value <= 60;
 }
 
 export function validateCheckout(value) {
@@ -53,6 +59,9 @@ export function validateCheckout(value) {
     }
     if ('home_minimum_centavos' in value.coto && !isHomeFloor(value.coto.home_minimum_centavos)) {
       return { ok: false, error: 'coto.home_minimum_centavos must be a non-negative integer' };
+    }
+    if ('operator_wait_minutes' in value.coto && !isOperatorWait(value.coto.operator_wait_minutes)) {
+      return { ok: false, error: 'coto.operator_wait_minutes must be an integer from 5 to 60' };
     }
     if (!('mode' in value.coto)) return { ok: false, error: 'checkout.coto.mode is required' };
   }

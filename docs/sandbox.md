@@ -335,6 +335,13 @@ The image copies every top-level `*.py` in `services/sandbox` except `test_*.py`
    (`sandbox_mock` is read only while `checkout.dia.mode` is missing).
    `COTO_REAL_ENABLED` used to gate Coto on the Worker and is not read;
    Coto's mode is `checkout.coto.mode`.
+   `checkout.coto.operator_wait_minutes` is how long a Coto screen challenge
+   waits, in minutes. A missing or invalid value reads as 30. An integer is
+   clamped to 5–60 on read; the console and
+   `npm run config -- set checkout.coto.operator_wait_minutes 45` reject a
+   value outside that range. The sandbox job receives that wait as
+   `operator_wait_ms`. A Coto quote locks for the longer of two hours and
+   the wait plus 90 minutes.
 5. Wallets on `allowlist` with `dia_manual_enabled` for the default network may
    open a manual checkout. Coto real is the separate flag `coto_sandbox_enabled`.
    Everyone else gets the demo run: up to payment, then settled.

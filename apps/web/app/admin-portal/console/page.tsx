@@ -1,9 +1,10 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { AdminHeader } from '../AdminHeader.tsx';
 import styles from '../admin.module.css';
+import { consoleChainState, panelState } from '../../../lib/admin/loading.ts';
 import {
   accountDetail,
   accountName,
@@ -40,6 +41,7 @@ interface ChainCaps {
 interface ModeChip {
   mode: string;
   reason?: string;
+  operatorWaitMinutes?: number;
 }
 
 interface QueueRow {
@@ -85,6 +87,9 @@ export default function OperatorConsole() {
   const [error, setError] = useState<string | null>(null);
   const [resumeNote, setResumeNote] = useState<Record<string, string>>({});
   const [modes, setModes] = useState<{ dia: string; coto: string }>({ dia: 'off', coto: 'off' });
+  const [loaded, setLoaded] = useState(false);
+  const [waitMinutes, setWaitMinutes] = useState('');
+  const waitSeen = useRef('');
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -99,10 +104,14 @@ export default function OperatorConsole() {
       const next = (await res.json()) as ConsoleBody;
       if (stop) return;
       setBody(next);
+      setLoaded(true);
       setModes({
         dia: next.modes?.dia.mode ?? 'off',
         coto: next.modes?.coto.mode ?? 'off',
       });
+      const minutes = String(next.modes?.coto.operatorWaitMinutes ?? 30);
+      setWaitMinutes((current) => (current === waitSeen.current ? minutes : current));
+      waitSeen.current = minutes;
     };
     void pull();
     const timer = setInterval(() => void pull(), 3000);
@@ -167,13 +176,33 @@ export default function OperatorConsole() {
     if (!res.ok) setError('No pudimos guardar el modo.');
   }
 
+  async function saveWait(event: FormEvent) {
+    event.preventDefault();
+    setError(null);
+    const minutes = Number(waitMinutes);
+    const res = await fetch('/api/admin/checkout', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
+      body: JSON.stringify({ chain: 'coto', operatorWaitMinutes: minutes }),
+    });
+    if (!res.ok) {
+      setError('Esa espera no es válida.');
+      return;
+    }
+    waitSeen.current = String(minutes);
+  }
+
   const challenges = [...(body.challenges ?? [])].sort((a, b) => a.expires_at - b.expires_at);
   const accounts = body.accounts ?? [];
   const queue = orderRows(accounts, challenges, body.queue ?? []);
+  const cotoState = consoleChainState(loaded, body.modes?.coto?.mode);
+  const accountPanel = panelState(loaded, accounts.length);
+  const challengePanel = panelState(loaded, challenges.length);
+  const queuePanel = panelState(loaded, queue.length);
 
   return (
     <main data-testid="operator-console" className={styles.page}>
-      <AdminHeader current="console" modes={body.modes} />
+      <AdminHeader current="console" modes={body.modes} loading={cotoState === 'loading'} />
       <div className={styles.pageHead}>
         <h1>Consola</h1>
       </div>
@@ -181,7 +210,13 @@ export default function OperatorConsole() {
         <section className={`${styles.col} ${styles.colAccounts}`} data-testid="operator-col-accounts" aria-labelledby="operator-accounts-title">
           <h2 id="operator-accounts-title">Cuentas de operador</h2>
           <div className={styles.stack} data-testid="operator-accounts">
-            {accounts.length === 0 ? <p className={styles.muted}>El worker no reporta cuentas.</p> : null}
+            {accountPanel === 'loading' ? (
+              <p className={styles.loadingLine} data-testid="operator-loading">
+                <span className={styles.spinner} aria-hidden="true" />
+                Cargando…
+              </p>
+            ) : null}
+            {accountPanel === 'empty' ? <p className={styles.muted}>El worker no reporta cuentas.</p> : null}
             {accounts.map((account) => (
               <article key={account.id} className={styles.account} data-testid="operator-account">
                 <div className={styles.accountTop}>
@@ -231,19 +266,41 @@ export default function OperatorConsole() {
                     <select
                       id={`mode-${chain}`}
                       data-testid={`operator-mode-${chain}`}
-                      value={modes[chain]}
+                      value={loaded ? modes[chain] : ''}
+                      disabled={!loaded}
                       onChange={(event) => setModes((current) => ({ ...current, [chain]: event.target.value }))}
                     >
-                      {options.map((mode) => (
+                      {loaded ? options.map((mode) => (
                         <option key={mode} value={mode}>
                           {MODE_LABEL[mode]}
                         </option>
-                      ))}
+                      )) : (
+                        <option value="">Cargando…</option>
+                      )}
                     </select>
-                    <button type="submit" className="btn" data-testid={`operator-mode-save-${chain}`}>
+                    <button type="submit" className="btn" data-testid={`operator-mode-save-${chain}`} disabled={!loaded}>
                       Guardar
                     </button>
                   </form>
+                  {chain === 'coto' ? (
+                    <form className={styles.modeForm} onSubmit={(event) => void saveWait(event)}>
+                      <label htmlFor="operator-wait-coto">Espera del operador (min)</label>
+                      <input
+                        id="operator-wait-coto"
+                        data-testid="operator-wait-coto"
+                        type="number"
+                        min={5}
+                        max={60}
+                        inputMode="numeric"
+                        value={loaded ? waitMinutes : ''}
+                        disabled={!loaded}
+                        onChange={(event) => setWaitMinutes(event.target.value)}
+                      />
+                      <button type="submit" className="btn" data-testid="operator-wait-save-coto" disabled={!loaded}>
+                        Guardar
+                      </button>
+                    </form>
+                  ) : null}
                 </div>
               );
             })}
@@ -258,7 +315,13 @@ export default function OperatorConsole() {
           </div>
           {error ? <p role="alert">{error}</p> : null}
           <div className={styles.stack} data-testid="operator-challenge-queue">
-            {challenges.length === 0 ? (
+            {challengePanel === 'loading' ? (
+              <p className={styles.loadingLine} data-testid="operator-loading">
+                <span className={styles.spinner} aria-hidden="true" />
+                Cargando…
+              </p>
+            ) : null}
+            {challengePanel === 'empty' ? (
               <p className={styles.muted}>No hay desafíos. Cuando una cuenta necesite un código o una aprobación, aparece acá.</p>
             ) : null}
             {challenges.map((challenge, index) => (
@@ -335,7 +398,13 @@ export default function OperatorConsole() {
         <section className={`${styles.col} ${styles.colOrders}`} data-testid="operator-col-orders" aria-labelledby="operator-queue-title">
           <h2 id="operator-queue-title">Cola de pedidos</h2>
           <div className={styles.card} data-testid="operator-queue">
-            {queue.length === 0 ? <p className={styles.muted}>No hay pedidos en curso.</p> : null}
+            {queuePanel === 'loading' ? (
+              <p className={styles.loadingLine} data-testid="operator-loading">
+                <span className={styles.spinner} aria-hidden="true" />
+                Cargando…
+              </p>
+            ) : null}
+            {queuePanel === 'empty' ? <p className={styles.muted}>No hay pedidos en curso.</p> : null}
             {queue.map((row) => (
               <div key={`${row.chip}-${row.orderId}`} className={styles.queueRow} data-testid="operator-queue-row">
                 <div>

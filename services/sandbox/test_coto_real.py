@@ -632,6 +632,57 @@ class CotoRealTest(unittest.TestCase):
         self.assertEqual(seen["kind"], "unknown")
         self.assertEqual(seen["expires_at"], 8_000 + OPERATOR_WAIT_MS)
 
+    def test_WAIT_4_a_configured_screen_stays_open_at_44_minutes_and_times_out_at_45(self):
+        wait = 45 * 60_000
+        driver = Scripted({"login": {"needs_human": True}})
+        opened = 5_000
+        clock = {"t": opened}
+        job = {
+            "job_id": "job-wait-4",
+            "items": [{"sku": "1"}],
+            "delivery": {"city": "CABA"},
+            "operator_wait_ms": wait,
+        }
+        marks = {}
+
+        async def sleep(_seconds):
+            if "open" not in marks:
+                clock["t"] = opened + 44 * 60_000
+                marks["open"] = (
+                    job.get("status"),
+                    job.get("phase"),
+                    job["challenge"]["expires_at"],
+                )
+                return
+            clock["t"] = opened + wait
+
+        out = asyncio.run(run_coto_real(
+            job, driver, now_ms=lambda: clock["t"], sleep=sleep, log=lambda _line: None,
+            token="", origin="https://sandbox.example",
+        ))
+        self.assertEqual(marks["open"][:2], ("running", "needs_human"))
+        self.assertEqual(marks["open"][2], opened + wait)
+        self.assertEqual(out["result"]["code"], "needs_human_timeout")
+
+    def test_WAIT_5_a_job_without_operator_wait_uses_thirty_minutes(self):
+        driver = Scripted({"login": {"needs_human": True}})
+        opened = 8_000
+        clock = {"t": opened}
+        job = {"job_id": "job-wait-5", "items": [{"sku": "1"}], "delivery": {"city": "CABA"}}
+        seen = {}
+
+        async def sleep(_seconds):
+            seen["expires_at"] = job["challenge"]["expires_at"]
+            clock["t"] = opened + OPERATOR_WAIT_MS
+
+        out = asyncio.run(run_coto_real(
+            job, driver, now_ms=lambda: clock["t"], sleep=sleep, log=lambda _line: None,
+            token="", origin="https://sandbox.example",
+        ))
+        self.assertNotIn("operator_wait_ms", job)
+        self.assertEqual(seen["expires_at"], opened + OPERATOR_WAIT_MS)
+        self.assertEqual(out["result"]["code"], "needs_human_timeout")
+
     def test_RESUME_1_the_same_unknown_on_login_runs_login_again(self):
         driver = Scripted()
         logins = {"n": 0}
@@ -826,6 +877,36 @@ class CotoRealPostTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("/producto/", json.dumps(stored["items"]))
         finally:
             jobs.pop(created["job_id"], None)
+
+    async def test_operator_wait_is_stored_and_out_of_range_is_rejected(self):
+        from pydantic import ValidationError
+
+        from server import JobIn, create, jobs
+
+        base = {
+            "items": [{"name": "Leche", "quantity": 1, "sku": "1"}],
+            "mode": "coto_real",
+            "fulfillment": "pickup",
+            "city": "CABA",
+        }
+        with self.assertRaises(ValidationError):
+            JobIn(order_id="order-wait-low-226", operator_wait_ms=60_000, **base)
+        with self.assertRaises(ValidationError):
+            JobIn(order_id="order-wait-high-226", operator_wait_ms=7_200_000, **base)
+
+        body = JobIn(order_id="order-wait-ok-226", operator_wait_ms=45 * 60_000, **base)
+        created = await create(body)
+        try:
+            self.assertEqual(jobs[created["job_id"]]["operator_wait_ms"], 45 * 60_000)
+        finally:
+            jobs.pop(created["job_id"], None)
+
+        missing = JobIn(order_id="order-wait-absent-226", **base)
+        created_missing = await create(missing)
+        try:
+            self.assertNotIn("operator_wait_ms", jobs[created_missing["job_id"]])
+        finally:
+            jobs.pop(created_missing["job_id"], None)
 
 
 @unittest.skipUnless(_sandbox_deps(), "sandbox dependencies are not installed; uv run python -m unittest")

@@ -150,6 +150,7 @@ class JobIn(BaseModel):
     shipping_provision_centavos: int | None = Field(default=None, ge=0)
     locked_total_centavos: int | None = Field(default=None, ge=0)
     basket_hash: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
+    operator_wait_ms: int | None = Field(default=None, ge=300_000, le=3_600_000)
 
 
 _FIELD_CODE = {
@@ -338,6 +339,8 @@ async def create(body: JobIn) -> dict:
             jobs[job_id]["basket_hash"] = body.basket_hash
         if body.escrow_deadline is not None:
             jobs[job_id]["escrow_deadline"] = body.escrow_deadline
+        if body.operator_wait_ms is not None:
+            jobs[job_id]["operator_wait_ms"] = body.operator_wait_ms
         await queue.put(job_id)
         return {"job_id": job_id}
     if body.shopper is None:
