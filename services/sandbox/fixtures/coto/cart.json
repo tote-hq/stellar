@@ -1,0 +1,31 @@
+{
+  "output": {
+    "totalCarro": 3,
+    "productoItems": {
+      "prod900001": {
+        "cantidad": 1,
+        "total": 100,
+        "producto": {
+          "nombre": "Yerba de prueba",
+          "skuId": "sku-900001"
+        }
+      },
+      "prod900002": {
+        "cantidad": 1,
+        "total": 200,
+        "producto": {
+          "nombre": "Leche de prueba",
+          "skuId": "sku-900002"
+        }
+      },
+      "prod900003": {
+        "cantidad": 1,
+        "total": 300,
+        "producto": {
+          "nombre": "Pan de prueba",
+          "skuId": "sku-900003"
+        }
+      }
+    }
+  }
+}

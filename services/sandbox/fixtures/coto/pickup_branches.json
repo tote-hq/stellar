@@ -1,0 +1,38 @@
+{
+  "sucursalesPickUp": [
+    {
+      "idSuc": 10,
+      "nombre": "NORTE",
+      "direccion": "Calle Inventada 10",
+      "localidad": "Villa Prueba",
+      "zona": "N"
+    },
+    {
+      "nombre": "SIN CODIGO",
+      "direccion": "Calle Inventada 1",
+      "localidad": "Villa Prueba",
+      "zona": "N"
+    },
+    {
+      "idSuc": 56,
+      "nombre": "HONDURAS",
+      "direccion": "Calle Inventada 56",
+      "localidad": "Barrio Ficticio",
+      "zona": "C"
+    },
+    {
+      "idSuc": null,
+      "nombre": "VACIA",
+      "direccion": "Calle Inventada 0",
+      "localidad": "Barrio Ficticio",
+      "zona": "C"
+    },
+    {
+      "idSuc": 88,
+      "nombre": "SUR",
+      "direccion": "Calle Inventada 88",
+      "localidad": "Barrio Ficticio",
+      "zona": "S"
+    }
+  ]
+}
