@@ -467,6 +467,22 @@ describe('coto real quote', () => {
     assert.match(modal, /setErrorCode\(typeof body\.code === 'string' \? body\.code : null\)/);
   });
 
+  it('after the escrow opens, a failed start shows the refund screen and not Bloquear', () => {
+    const modal = readFileSync(join(import.meta.dirname, '../../components/CotoRealModal.tsx'), 'utf8');
+    const lockFn = modal.slice(modal.indexOf('async function lock()'), modal.indexOf('const liveScreen'));
+    const openAt = lockFn.indexOf('submitOpen');
+    const startAt = lockFn.indexOf("'/api/checkout/start'");
+    const orderAt = lockFn.indexOf('setOrderId(quote.orderId)');
+    assert.ok(openAt !== -1 && startAt > openAt && orderAt !== -1 && orderAt < startAt);
+    assert.match(lockFn.slice(startAt), /res\.json\(\)\.catch\(/);
+    assert.match(lockFn.slice(startAt), /stage: 'refunded'/);
+    const lockAt = modal.indexOf('data-testid="coto-real-lock"');
+    const gateAt = modal.lastIndexOf("resume === 'fresh' && !orderId", lockAt);
+    assert.ok(gateAt !== -1 && gateAt < lockAt);
+    assert.match(modal, /Bloquear/);
+    assert.match(modal, /Te devolvimos el pago|stage: 'refunded'/);
+  });
+
   it('filters the job prompt and the pending prompt before openPrompt', () => {
     const route = readFileSync(join(import.meta.dirname, '../../app/api/checkout/status/route.ts'), 'utf8');
     const job = route.indexOf('shopperPrompt(');

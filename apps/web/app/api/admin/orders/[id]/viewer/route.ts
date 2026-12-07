@@ -15,7 +15,10 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   const { id } = await ctx.params;
   const rec = await checkoutStore().get(id);
   if (!rec?.jobId || rec.jobId === 'none') {
-    return Response.json(adminViewerBody(null, 'closed'), { headers: PRIVATE });
+    const code = rec?.resultCode;
+    const message = rec?.resultMessage;
+    const detail = code || message ? { code, message } : undefined;
+    return Response.json(adminViewerBody(null, 'closed', detail), { headers: PRIVATE });
   }
   const outcome = await readCotoViewerOutcome(rec.jobId);
   if (!outcome.viewer) return Response.json(adminViewerBody(null, outcome.reason), { headers: PRIVATE });

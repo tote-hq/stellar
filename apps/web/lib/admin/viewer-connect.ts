@@ -38,7 +38,14 @@ export type AdminViewerReason = 'closed' | 'unreachable';
 export function adminViewerBody(
   viewer: { url: string; ticket: string; jobId: string } | null,
   reason?: AdminViewerReason,
-): { url: null; reason?: AdminViewerReason } | { url: string; ticket: string; jobId: string } {
-  if (!viewer) return reason ? { url: null, reason } : { url: null };
+  detail?: { code?: string; message?: string },
+): { url: null; reason?: AdminViewerReason; code?: string; message?: string } | { url: string; ticket: string; jobId: string } {
+  if (!viewer) {
+    const body: { url: null; reason?: AdminViewerReason; code?: string; message?: string } = { url: null };
+    if (reason) body.reason = reason;
+    if (detail?.code) body.code = detail.code;
+    if (detail?.message) body.message = detail.message;
+    return body;
+  }
   return { url: viewer.url, ticket: viewer.ticket, jobId: viewer.jobId };
 }
