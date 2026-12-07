@@ -22,6 +22,8 @@ POLL_S = 1.0
 BANK_PUSH_POLL_S = 3.0
 NEEDS_HUMAN_MS = 60_000
 NEEDS_SHOPPER_MS = 600_000
+# A screen challenge waits half an hour. A viewer look does not extend it.
+OPERATOR_WAIT_MS = 30 * 60_000
 # Fetch-to-connect only. How long the screen stays up is the socket, not this window.
 SCREEN_TICKET_MS = 60_000
 HIDDEN_RESULT = {"admin_viewer_url", "viewerUrl", "adminViewerUrl", "ticket", "street", "pan", "password", "cvv"}
@@ -46,12 +48,17 @@ PAY_MIN_REMAINING_S = 30 * 60
 
 
 def _open_challenge(kind: str, now: int, *, label: str, field_ref=None, options=None) -> dict:
-    ttl = _SHORT_CHALLENGE_MS if kind in ("otp", "bank_push") else NEEDS_SHOPPER_MS
+    if kind in _SCREEN_KINDS:
+        ttl = OPERATOR_WAIT_MS
+    elif kind in ("otp", "bank_push"):
+        ttl = _SHORT_CHALLENGE_MS
+    else:
+        ttl = NEEDS_SHOPPER_MS
     challenge = {
         "id": secrets.token_hex(8),
         "kind": kind,
         "audience": "shopper" if kind == "question" else "operator",
-        "expires_at": now + min(ttl, NEEDS_SHOPPER_MS),
+        "expires_at": now + ttl,
         "label": label,
         "screenshot_url": None,
     }
@@ -314,19 +321,16 @@ async def _read_kind(driver) -> str:
 
 
 def _human_deadline(job, start: int) -> int:
-    """otp and bank_push end at expires_at. The others keep the 60s viewer renewal."""
+    """A screen ends at the operator wait. otp and bank_push end at the store expiry."""
     challenge = job.get("challenge") if isinstance(job.get("challenge"), dict) else {}
     kind = challenge.get("kind")
     expires = challenge.get("expires_at")
-    ceiling = start + NEEDS_SHOPPER_MS
-    if kind in ("otp", "bank_push") and isinstance(expires, int):
-        return min(expires, ceiling)
-    seen = int(job.get("viewer_seen") or 0)
-    renewed = max(start + NEEDS_HUMAN_MS, seen + NEEDS_HUMAN_MS)
-    limit = ceiling
+    if kind in _SCREEN_KINDS:
+        return start + OPERATOR_WAIT_MS
+    ceiling = start + OPERATOR_WAIT_MS
     if isinstance(expires, int):
-        limit = min(limit, expires)
-    return min(renewed, limit)
+        return min(expires, ceiling)
+    return ceiling
 
 
 def _leave_challenge(job) -> None:
@@ -381,15 +385,8 @@ async def _switch_kind(job, driver, state: dict, new_kind: str, now: int) -> Non
     _set_sealed(driver, new_kind == "card")
 
 
-async def _apply_resume(job, driver, where: str, phases, state: dict, now_ms) -> dict | None:
-    """Classify first. The same kind stays open and is not clicked."""
-    open_kind = state["kind"]
-    _set_sealed(driver, False)
-    new_kind = await _read_kind(driver)
-    if new_kind == open_kind:
-        _set_sealed(driver, open_kind == "card")
-        return None
-    looked = await _look(driver, where)
+def _terminal_look(job, where: str, phases, looked: dict) -> dict | None:
+    """Placed, declined and fail end the wait. Anything else is not terminal."""
     if looked.get("placed"):
         _leave_challenge(job)
         return _placed(str(looked["placed"]), phases)
@@ -399,6 +396,28 @@ async def _apply_resume(job, driver, where: str, phases, state: dict, now_ms) ->
     if looked.get("fail"):
         _leave_challenge(job)
         return _fail(where, str(looked["fail"]), phases)
+    return None
+
+
+async def _apply_resume(job, driver, where: str, phases, state: dict, now_ms) -> dict | None:
+    """Classify first. The same kind is looked at, and payment is never clicked again."""
+    open_kind = state["kind"]
+    _set_sealed(driver, False)
+    new_kind = await _read_kind(driver)
+    if new_kind == open_kind:
+        looked = await _look(driver, where)
+        ended = _terminal_look(job, where, phases, looked)
+        if ended is not None:
+            return ended
+        if where == "payment":
+            _set_sealed(driver, open_kind == "card")
+            return None
+        _leave_challenge(job)
+        return {"cleared": True}
+    looked = await _look(driver, where)
+    ended = _terminal_look(job, where, phases, looked)
+    if ended is not None:
+        return ended
     await _switch_kind(job, driver, state, new_kind, now_ms())
     return None
 
@@ -724,11 +743,17 @@ async def run_coto_real(job, driver, *, now_ms: Now, sleep: Sleep, log: Log,
         if result.get("needs_human"):
             resumed = await _human(job, driver, name, phases, now_ms, sleep, log, token, origin)
             if resumed.get("cleared"):
-                # Same shape as a delivery answer: the rest of the basket is
-                # still added. A second needs_human waits again; a timeout
-                # stays needs_human_timeout.
+                # The phase runs once more. Payment is not in this list:
+                # a resume there never clicks pay again.
                 if name == "shop":
                     return await one("shop", await driver.shop(job.get("items") or []))
+                if name == "login":
+                    return await one("login", await driver.login())
+                if name == "delivery":
+                    payload = job.get("_delivery_input")
+                    return await one("delivery", await driver.delivery(payload if isinstance(payload, dict) else {}))
+                if name == "checkout":
+                    return await one("checkout", await driver.checkout())
                 return None
             return resumed
         if result.get("needs_shopper"):

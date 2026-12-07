@@ -80,6 +80,8 @@ export interface ChannelsRecord {
   basketHash: string;
   openSig?: string;
   openAttemptSig?: string;
+  /** Quoted lock. Absent on every checkout except a Coto operator quote. */
+  timeoutSecs?: number;
 }
 
 /** What deps may return; `orderId` is filled from the request when omitted. */
@@ -328,7 +330,7 @@ function assertRecordMatch(rec: ChannelsRecord, input: OpenFields, buyer: string
   if (rec.buyer !== buyer || rec.amount !== input.amount || rec.basketHash !== input.basketHash) {
     throw new ChannelsFailure(409, 'channels_record', 'El pedido no coincide con la cotización.');
   }
-  if (input.timeoutSecs !== DEFAULT_TIMEOUT_SECS) {
+  if (input.timeoutSecs !== (rec.timeoutSecs ?? DEFAULT_TIMEOUT_SECS)) {
     throw new ChannelsFailure(409, 'channels_record', 'El pedido no coincide con la cotización.');
   }
 }
@@ -346,6 +348,7 @@ async function loadQuoted(
     basketHash: raw.basketHash,
     openSig: raw.openSig,
     openAttemptSig: raw.openAttemptSig,
+    ...(typeof raw.timeoutSecs === 'number' ? { timeoutSecs: raw.timeoutSecs } : {}),
   };
   return deps.recoverAttempt ? deps.recoverAttempt(rec) : recoverCheckout(rec);
 }
@@ -362,6 +365,7 @@ async function recoverCheckout(rec: ChannelsRecord): Promise<ChannelsRecord> {
       basketHash: next.basketHash,
       openSig: next.openSig,
       openAttemptSig: next.openAttemptSig,
+      ...(typeof rec.timeoutSecs === 'number' ? { timeoutSecs: rec.timeoutSecs } : {}),
     };
   }
   const order = await readOrder(rec.orderId);

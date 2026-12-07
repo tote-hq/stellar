@@ -468,6 +468,37 @@ export async function relayOperatorCode(
   return 'rejected';
 }
 
+export type ResumeResult = 'accepted' | 'rejected';
+
+/**
+ * Asks the worker to look at the page again. The bearer is the sandbox token.
+ * The sandbox being off, or a failed call, throws: the admin route turns that
+ * into rejected and does not invent a success.
+ */
+export async function resumeJob(jobId: string, env: NodeJS.ProcessEnv = process.env): Promise<ResumeResult> {
+  if (!env.SANDBOX_URL) throw new Error('checkout is off: no SANDBOX_URL');
+  const { base, headers } = remote(env);
+  let res: Response;
+  try {
+    res = await fetch(`${base}/jobs/${encodeURIComponent(jobId)}/resume`, {
+      method: 'POST',
+      headers,
+      cache: 'no-store',
+    });
+  } catch (err) {
+    throw err instanceof Error ? err : new Error('sandbox resume failed');
+  }
+  if (!res.ok) throw new Error(`sandbox answered ${res.status}`);
+  let body: { result?: unknown };
+  try {
+    body = (await res.json()) as { result?: unknown };
+  } catch {
+    throw new Error('sandbox resume failed');
+  }
+  if (body.result === 'accepted' || body.result === 'rejected') return body.result;
+  throw new Error('sandbox resume failed');
+}
+
 /** Origin of `SANDBOX_URL`, for the admin document's frame-src. Null when it is unset or not a URL. */
 export function sandboxOrigin(env: NodeJS.ProcessEnv = process.env): string | null {
   const raw = env.SANDBOX_URL;

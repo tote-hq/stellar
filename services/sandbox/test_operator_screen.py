@@ -365,7 +365,8 @@ class OperatorScreenTest(unittest.TestCase):
             self.assertEqual(job["phase"], "needs_human")
             self.assertEqual(job["challenge"]["id"], opened["id"])
             self.assertEqual(job["challenge"]["kind"], "captcha")
-            self.assertNotIn("poll", driver.events)
+            # The resume looks once. A look is a poll, and it does not click.
+            self.assertEqual(driver.events.count("poll"), 1)
             self.assertEqual(driver.clicks, [])
             clock["t"] = job["challenge"]["expires_at"] + 1
 

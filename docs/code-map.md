@@ -58,8 +58,8 @@ Tests: `apps/web/lib/test/db-request-scope.test.ts`.
 ## Admin and operator console
 
 Pages: `apps/web/app/admin-portal`. Logic: `apps/web/lib/admin`, with `apps/web/lib/admin/gate.ts` and `apps/web/lib/admin/operator-console.ts`.
-HTTP: `apps/web/app/api/admin`.
-Tests: `apps/web/lib/test/admin-gate.test.ts`, `apps/web/lib/test/operator-console.test.ts`, `e2e/operator-console.spec.ts`.
+HTTP: `apps/web/app/api/admin`. Operator resume: `apps/web/app/api/admin/orders/[id]/resume/route.ts`.
+Tests: `apps/web/lib/test/admin-gate.test.ts`, `apps/web/lib/test/admin-order-resume.test.ts`, `apps/web/lib/test/operator-console.test.ts`, `e2e/operator-console.spec.ts`.
 
 ## Tests
 

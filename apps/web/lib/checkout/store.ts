@@ -73,6 +73,8 @@ export interface CheckoutRecord {
   operatorQueuedAt?: number;
   /** Escrow deadline in ms, kept so a later poll uses the same margin. */
   operatorDeadlineMs?: number;
+  /** Seconds the quote asked the escrow to lock. Absent means the one-hour default. */
+  timeoutSecs?: number;
   /** Server-side lock. Never copied onto a shopper response. */
   operatorAccountId?: string;
   /** Daily room left on the account that was claimed, for the worker's pay check. */

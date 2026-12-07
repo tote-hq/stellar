@@ -12,10 +12,12 @@ from coto_live import LiveCotoDriver
 from coto_real import (
     NEEDS_HUMAN_MS,
     NEEDS_SHOPPER_MS,
+    OPERATOR_WAIT_MS,
     consume_screen_ticket,
     issue_screen_ticket,
     phase_order_ok,
     public_job,
+    request_resume,
     run_coto_real,
     screen_url,
     viewer_url,
@@ -126,9 +128,21 @@ class CotoRealTest(unittest.TestCase):
         self.assertIn("needs_human_timeout", blob)
 
     def test_a_cleared_challenge_can_still_place(self):
-        driver = Scripted({"login": {"needs_human": True}, "payment": {"placed": "C-7"}}, polls=[{"cleared": True}])
+        # A cleared login runs that phase once more, then the basket can still place.
+        driver = Scripted({"payment": {"placed": "C-7"}}, polls=[{"cleared": True}])
+        logins = {"n": 0}
+
+        async def login():
+            logins["n"] += 1
+            driver.calls.append("login")
+            if logins["n"] == 1:
+                return {"needs_human": True}
+            return {"ok": True}
+
+        driver.login = login
         logs = []
         _job, out = run(driver, logs, {"t": 0})
+        self.assertEqual(logins["n"], 2)
         self.assertEqual(out["result"]["store_order_id"], "C-7")
         self.assertTrue(logs[0].startswith("phase=login code=needs_human admin_viewer_url="))
 
@@ -186,7 +200,9 @@ class CotoRealTest(unittest.TestCase):
         self.assertGreaterEqual(clock["t"], 61_000)
         self.assertNotEqual(out["result"]["code"], "needs_human_timeout")
 
-    def test_a_watched_deadline_still_stops_at_the_shopper_cap(self):
+    def test_a_watched_screen_still_stops_at_thirty_minutes(self):
+        # A viewer no longer renews a screen challenge. The ceiling is the
+        # operator wait, not the shopper-question cap.
         driver = Scripted({"payment": {"needs_human": True}})
         clock = {"t": 0}
         steps = {"n": 0}
@@ -199,7 +215,7 @@ class CotoRealTest(unittest.TestCase):
             steps["n"] += 1
             if steps["n"] > 3:
                 raise AssertionError("deadline was not capped")
-            clock["t"] = NEEDS_SHOPPER_MS + 1
+            clock["t"] = OPERATOR_WAIT_MS + 1
 
         out = asyncio.run(run_coto_real(
             job, driver, now_ms=lambda: clock["t"], sleep=jump, log=lambda _line: None,
@@ -545,6 +561,190 @@ class CotoRealTest(unittest.TestCase):
         self.assertEqual(cvv.fills, [])
         for label, _value in cvv.fills:
             self.assertIsNone(re.search(r"n[uú]mero de tarjeta", label, re.I))
+
+    def test_WAIT_1_a_screen_challenge_waits_thirty_minutes_without_a_viewer(self):
+        driver = Scripted({"login": {"needs_human": True}})
+        opened = 5_000
+        clock = {"t": opened}
+        job = {"job_id": "job-wait-1", "items": [{"sku": "1"}], "delivery": {"city": "CABA"}}
+        marks = {}
+
+        async def sleep(_seconds):
+            if "waiting" not in marks:
+                clock["t"] = opened + 29 * 60_000
+                marks["waiting"] = (job.get("status"), job.get("phase"))
+                return
+            clock["t"] = opened + OPERATOR_WAIT_MS
+
+        out = asyncio.run(run_coto_real(
+            job, driver, now_ms=lambda: clock["t"], sleep=sleep, log=lambda _line: None,
+            token="", origin="https://sandbox.example",
+        ))
+        self.assertEqual(marks["waiting"], ("running", "needs_human"))
+        self.assertNotIn("viewer_seen", job)
+        self.assertEqual(out["result"]["code"], "needs_human_timeout")
+
+    def test_WAIT_2_an_otp_challenge_still_ends_at_the_store_expiry(self):
+        driver = Scripted({"login": {"needs_human": True}})
+
+        async def classify():
+            return "otp"
+
+        driver.classify = classify
+        clock = {"t": 0}
+        job = {"job_id": "job-wait-2", "items": [{"sku": "1"}], "delivery": {"city": "CABA"}}
+        sleeps = {"n": 0}
+
+        async def sleep(_seconds):
+            sleeps["n"] += 1
+            if sleeps["n"] > 2:
+                raise AssertionError("otp waited past the store expiry")
+            expires = job["challenge"]["expires_at"]
+            if sleeps["n"] == 1:
+                self.assertEqual(expires, 5 * 60_000)
+                self.assertEqual(job.get("phase"), "needs_human")
+                clock["t"] = expires - 60_000
+                return
+            self.assertEqual(job.get("phase"), "needs_human")
+            clock["t"] = expires
+
+        out = asyncio.run(run_coto_real(
+            job, driver, now_ms=lambda: clock["t"], sleep=sleep, log=lambda _line: None,
+            token="", origin="https://sandbox.example",
+        ))
+        self.assertEqual(sleeps["n"], 2)
+        self.assertEqual(out["result"]["code"], "needs_human_timeout")
+
+    def test_WAIT_3_an_unknown_challenge_expires_in_thirty_minutes(self):
+        driver = Scripted({"login": {"needs_human": True}})
+        clock = {"t": 8_000}
+        job = {"job_id": "job-wait-3", "items": [{"sku": "1"}], "delivery": {"city": "CABA"}}
+        seen = {}
+
+        async def sleep(_seconds):
+            seen["expires_at"] = job["challenge"]["expires_at"]
+            seen["kind"] = job["challenge"]["kind"]
+            clock["t"] = seen["expires_at"] + 1
+
+        asyncio.run(run_coto_real(
+            job, driver, now_ms=lambda: clock["t"], sleep=sleep, log=lambda _line: None,
+            token="", origin="https://sandbox.example",
+        ))
+        self.assertEqual(seen["kind"], "unknown")
+        self.assertEqual(seen["expires_at"], 8_000 + OPERATOR_WAIT_MS)
+
+    def test_RESUME_1_the_same_unknown_on_login_runs_login_again(self):
+        driver = Scripted()
+        logins = {"n": 0}
+        challenge_on_second = {}
+
+        async def login():
+            logins["n"] += 1
+            driver.calls.append("login")
+            if logins["n"] == 1:
+                return {"needs_human": True}
+            challenge_on_second["value"] = job.get("challenge")
+            return {"ok": True}
+
+        async def classify():
+            return "unknown"
+
+        driver.login = login
+        driver.classify = classify
+        clock = {"t": 0}
+        job = {"job_id": "job-resume-1", "items": [{"sku": "1"}], "delivery": {"city": "CABA"}}
+        armed = {"done": False}
+
+        async def sleep(_seconds):
+            if not armed["done"]:
+                self.assertEqual(request_resume(job), "accepted")
+                armed["done"] = True
+                return
+            clock["t"] += 1_000
+
+        out = asyncio.run(run_coto_real(
+            job, driver, now_ms=lambda: clock["t"], sleep=sleep, log=lambda _line: None,
+            token="", origin="https://sandbox.example",
+        ))
+        self.assertEqual(logins["n"], 2)
+        self.assertIsNone(challenge_on_second["value"])
+        self.assertNotEqual(out["result"]["code"], "needs_human_timeout")
+
+    def test_RESUME_2_payment_keeps_waiting_when_the_look_reports_nothing(self):
+        driver = Scripted()
+        pays = {"n": 0}
+
+        async def payment():
+            pays["n"] += 1
+            driver.calls.append("payment")
+            return {"needs_human": True}
+
+        async def classify():
+            return "unknown"
+
+        async def poll(_where=None):
+            driver.poll_where = _where
+            return {"waiting": True}
+
+        driver.payment = payment
+        driver.classify = classify
+        driver.poll = poll
+        clock = {"t": 0}
+        job = {"job_id": "job-resume-2", "items": [{"sku": "1"}], "delivery": {"city": "CABA"}}
+        armed = {"done": False}
+
+        async def sleep(_seconds):
+            if not armed["done"]:
+                self.assertEqual(request_resume(job), "accepted")
+                armed["done"] = True
+                return
+            self.assertEqual(job.get("phase"), "needs_human")
+            self.assertEqual(job.get("challenge", {}).get("kind"), "unknown")
+            clock["t"] = OPERATOR_WAIT_MS + 1
+
+        out = asyncio.run(run_coto_real(
+            job, driver, now_ms=lambda: clock["t"], sleep=sleep, log=lambda _line: None,
+            token="", origin="https://sandbox.example",
+        ))
+        self.assertEqual(pays["n"], 1)
+        self.assertEqual(out["result"]["code"], "needs_human_timeout")
+
+    def test_RESUME_3_payment_places_when_the_look_reports_placed(self):
+        driver = Scripted()
+        pays = {"n": 0}
+
+        async def payment():
+            pays["n"] += 1
+            driver.calls.append("payment")
+            return {"needs_human": True}
+
+        async def classify():
+            return "unknown"
+
+        async def poll(_where=None):
+            return {"placed": "C-42"}
+
+        driver.payment = payment
+        driver.classify = classify
+        driver.poll = poll
+        clock = {"t": 0}
+        job = {"job_id": "job-resume-3", "items": [{"sku": "1"}], "delivery": {"city": "CABA"}}
+        armed = {"done": False}
+
+        async def sleep(_seconds):
+            if not armed["done"]:
+                self.assertEqual(request_resume(job), "accepted")
+                armed["done"] = True
+            clock["t"] += 1_000
+
+        out = asyncio.run(run_coto_real(
+            job, driver, now_ms=lambda: clock["t"], sleep=sleep, log=lambda _line: None,
+            token="", origin="https://sandbox.example",
+        ))
+        self.assertEqual(pays["n"], 1)
+        self.assertEqual(out["status"], "done")
+        self.assertEqual(out["result"]["store_order_id"], "C-42")
+        self.assertEqual(out["result"]["payment"], "placed")
 
     def test_coto_real_post_does_not_require_or_store_a_card(self):
         from pathlib import Path
