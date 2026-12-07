@@ -64,10 +64,42 @@ export interface CheckoutConfig {
     reason?: CheckoutParseReason;
     homeMinimumCentavos: number;
   };
-  coto: { mode: CotoCheckoutMode; reason?: CheckoutParseReason; homeMinimumCentavos: number };
+  coto: {
+    mode: CotoCheckoutMode;
+    reason?: CheckoutParseReason;
+    homeMinimumCentavos: number;
+    /** Minutes a Coto screen challenge waits. Always 5..60; missing reads as 30. */
+    operatorWaitMinutes: number;
+  };
   mockFail: boolean;
   dualDemo: boolean;
   caps: { dia: CheckoutCaps; coto: CheckoutCaps };
+}
+
+/** Inclusive bounds for `checkout.coto.operator_wait_minutes`. */
+export const OPERATOR_WAIT_MIN_MINUTES = 5;
+export const OPERATOR_WAIT_MAX_MINUTES = 60;
+export const OPERATOR_WAIT_DEFAULT_MINUTES = 30;
+
+/**
+ * What a stored wait means. An integer outside 5..60 is clamped. Anything
+ * else, including a missing field, reads as 30.
+ */
+export function operatorWaitMinutes(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value)) return OPERATOR_WAIT_DEFAULT_MINUTES;
+  if (value < OPERATOR_WAIT_MIN_MINUTES) return OPERATOR_WAIT_MIN_MINUTES;
+  if (value > OPERATOR_WAIT_MAX_MINUTES) return OPERATOR_WAIT_MAX_MINUTES;
+  return value;
+}
+
+/** A value the console and the CLI may store. Out of range is a rejected write. */
+export function isOperatorWaitMinutes(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= OPERATOR_WAIT_MIN_MINUTES &&
+    value <= OPERATOR_WAIT_MAX_MINUTES
+  );
 }
 
 const DIA_MODES: readonly DiaCheckoutMode[] = ['off', 'mock', 'dry_run', 'self', 'operator'];
@@ -81,6 +113,7 @@ const CHECKOUT_PATHS = [
   'dia.flow',
   'dia.home_minimum_centavos',
   'coto.home_minimum_centavos',
+  'coto.operator_wait_minutes',
   'mock_fail',
   'dual_demo',
   'caps.coto.per_order_centavos',
@@ -125,6 +158,11 @@ function isHomeFloor(value: unknown): value is number {
 function readHomeFloor(chain: unknown, absent: number): number {
   if (!isRecord(chain) || !('home_minimum_centavos' in chain)) return absent;
   return isHomeFloor(chain.home_minimum_centavos) ? chain.home_minimum_centavos : absent;
+}
+
+function readOperatorWait(chain: unknown): number {
+  if (!isRecord(chain) || !('operator_wait_minutes' in chain)) return OPERATOR_WAIT_DEFAULT_MINUTES;
+  return operatorWaitMinutes(chain.operator_wait_minutes);
 }
 
 function readCaps(raw: unknown): CheckoutCaps {
@@ -180,7 +218,12 @@ export function checkoutConfig(values: Record<string, unknown>, _env: NodeJS.Pro
   if (raw !== undefined && raw !== null && !isRecord(raw)) {
     return {
       dia: { mode: 'off', flow: 'viewer', reason: 'bad_config', homeMinimumCentavos: DIA_FLOOR_WHEN_ABSENT },
-      coto: { mode: 'off', reason: 'bad_config', homeMinimumCentavos: COTO_FLOOR_WHEN_ABSENT },
+      coto: {
+        mode: 'off',
+        reason: 'bad_config',
+        homeMinimumCentavos: COTO_FLOOR_WHEN_ABSENT,
+        operatorWaitMinutes: OPERATOR_WAIT_DEFAULT_MINUTES,
+      },
       mockFail: flagOn(values, 'sandbox_mock_fail'),
       dualDemo: false,
       caps: { dia: { ...ZERO_CAPS }, coto: { ...ZERO_CAPS } },
@@ -199,6 +242,7 @@ export function checkoutConfig(values: Record<string, unknown>, _env: NodeJS.Pro
     coto: {
       ...readCoto(row, values),
       homeMinimumCentavos: readHomeFloor(cotoChain, COTO_FLOOR_WHEN_ABSENT),
+      operatorWaitMinutes: readOperatorWait(cotoChain),
     },
     mockFail: readBool(row, 'mock_fail', flagOn(values, 'sandbox_mock_fail')),
     dualDemo: readBool(row, 'dual_demo', flagOn(values, 'chat_dual_checkout_demo')),
@@ -246,6 +290,9 @@ export function validateCheckout(value: unknown): { ok: true } | { ok: false; er
     }
     if ('home_minimum_centavos' in value.coto && !isHomeFloor(value.coto.home_minimum_centavos)) {
       return { ok: false, error: 'coto.home_minimum_centavos must be a non-negative integer' };
+    }
+    if ('operator_wait_minutes' in value.coto && !isOperatorWaitMinutes(value.coto.operator_wait_minutes)) {
+      return { ok: false, error: 'coto.operator_wait_minutes must be an integer from 5 to 60' };
     }
   }
   if ('mock_fail' in value && typeof value.mock_fail !== 'boolean') {

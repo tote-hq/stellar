@@ -24,7 +24,7 @@ Tests: `apps/web/lib/test/checkout-mode.test.ts`, `apps/web/lib/test/checkout-qu
 ## Config
 
 `apps/web/lib/config.ts` and `scripts/config.mjs` are the two validators that must agree.
-Tests: `apps/web/lib/test/config-mjs-usdc.test.ts`.
+Tests: `apps/web/lib/test/config-mjs-usdc.test.ts`, `apps/web/lib/test/checkout-config.test.ts`.
 
 ## Payments and escrow
 
@@ -58,9 +58,9 @@ Tests: `apps/web/lib/test/db-request-scope.test.ts`.
 
 ## Admin and operator console
 
-Pages: `apps/web/app/admin-portal`. Logic: `apps/web/lib/admin`, with `apps/web/lib/admin/gate.ts` and `apps/web/lib/admin/operator-console.ts`.
+Pages: `apps/web/app/admin-portal`. Logic: `apps/web/lib/admin`, with `apps/web/lib/admin/gate.ts`, `apps/web/lib/admin/operator-console.ts`, and `apps/web/lib/admin/loading.ts`.
 HTTP: `apps/web/app/api/admin`. Operator resume: `apps/web/app/api/admin/orders/[id]/resume/route.ts`.
-Tests: `apps/web/lib/test/admin-gate.test.ts`, `apps/web/lib/test/admin-order-resume.test.ts`, `apps/web/lib/test/operator-console.test.ts`, `e2e/operator-console.spec.ts`.
+Tests: `apps/web/lib/test/admin-gate.test.ts`, `apps/web/lib/test/admin-order-resume.test.ts`, `apps/web/lib/test/admin-checkout.test.ts`, `apps/web/lib/test/admin-loading.test.ts`, `apps/web/lib/test/operator-console.test.ts`, `e2e/operator-console.spec.ts`.
 
 ## Tests
 

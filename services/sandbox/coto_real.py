@@ -21,7 +21,8 @@ POLL_S = 1.0
 BANK_PUSH_POLL_S = 3.0
 NEEDS_HUMAN_MS = 60_000
 NEEDS_SHOPPER_MS = 600_000
-# A screen challenge waits half an hour. A viewer look does not extend it.
+# A screen challenge waits for the job's operator_wait_ms, or half an hour.
+# A viewer look does not extend it.
 OPERATOR_WAIT_MS = 30 * 60_000
 # Fetch-to-connect only. How long the screen stays up is the socket, not this window.
 SCREEN_TICKET_MS = 60_000
@@ -46,11 +47,21 @@ _RESUME_KINDS = _SCREEN_KINDS
 PAY_MIN_REMAINING_S = 30 * 60
 
 
-def _open_challenge(kind: str, now: int, *, label: str, field_ref=None, options=None) -> dict:
+def _operator_wait_ms(job) -> int:
+    """The job's wait, or half an hour when the field is missing or not a positive int."""
+    raw = job.get("operator_wait_ms") if isinstance(job, dict) else None
+    if isinstance(raw, int) and raw > 0:
+        return raw
+    return OPERATOR_WAIT_MS
+
+
+def _open_challenge(kind: str, now: int, *, label: str, field_ref=None, options=None, wait_ms=None) -> dict:
+    wait = wait_ms if isinstance(wait_ms, int) and wait_ms > 0 else OPERATOR_WAIT_MS
     if kind in _SCREEN_KINDS:
-        ttl = OPERATOR_WAIT_MS
+        ttl = wait
     elif kind in ("otp", "bank_push"):
-        ttl = _SHORT_CHALLENGE_MS
+        # The store's expiry, capped by the same wait a screen uses.
+        ttl = min(_SHORT_CHALLENGE_MS, wait)
     else:
         ttl = NEEDS_SHOPPER_MS
     challenge = {
@@ -331,12 +342,13 @@ async def _read_kind(driver) -> str:
 
 def _human_deadline(job, start: int) -> int:
     """A screen ends at the operator wait. otp and bank_push end at the store expiry."""
+    wait = _operator_wait_ms(job)
     challenge = job.get("challenge") if isinstance(job.get("challenge"), dict) else {}
     kind = challenge.get("kind")
     expires = challenge.get("expires_at")
     if kind in _SCREEN_KINDS:
-        return start + OPERATOR_WAIT_MS
-    ceiling = start + OPERATOR_WAIT_MS
+        return start + wait
+    ceiling = start + wait
     if isinstance(expires, int):
         return min(expires, ceiling)
     return ceiling
@@ -389,6 +401,7 @@ async def _switch_kind(job, driver, state: dict, new_kind: str, now: int) -> Non
         now,
         label=_CHALLENGE_LABELS.get(new_kind, _CHALLENGE_LABELS["unknown"]),
         field_ref=field_ref,
+        wait_ms=_operator_wait_ms(job),
     )
     state["kind"] = new_kind
     _set_sealed(driver, new_kind == "card")
@@ -444,6 +457,7 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
         start,
         label=_CHALLENGE_LABELS.get(kind, _CHALLENGE_LABELS["unknown"]),
         field_ref=field_ref,
+        wait_ms=_operator_wait_ms(job),
     )
     page = getattr(driver, "page", None)
     job_id = str(job.get("job_id") or "")

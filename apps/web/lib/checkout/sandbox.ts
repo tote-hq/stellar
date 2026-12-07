@@ -31,6 +31,8 @@
  * started, so it survives Next compiling each route into its own bundle.
  */
 
+import { checkoutConfig, getConfig } from '../config.ts';
+
 export type SandboxPhase =
   | 'queued'
   | 'login'
@@ -211,6 +213,8 @@ export function cotoRealJobBody(
     lockedTotalCentavos?: number;
     basketHash?: string;
     escrowDeadline?: number;
+    /** Screen-challenge wait, in milliseconds. Omitted when the caller has no config. */
+    operatorWaitMs?: number;
   },
 ): {
   mode: 'coto_real';
@@ -226,6 +230,7 @@ export function cotoRealJobBody(
   locked_total_centavos?: number;
   basket_hash?: string;
   escrow_deadline?: number;
+  operator_wait_ms?: number;
 } {
   return {
     mode: 'coto_real',
@@ -249,6 +254,7 @@ export function cotoRealJobBody(
     ...(input.lockedTotalCentavos != null ? { locked_total_centavos: input.lockedTotalCentavos } : {}),
     ...(input.basketHash ? { basket_hash: input.basketHash } : {}),
     ...(input.escrowDeadline != null ? { escrow_deadline: input.escrowDeadline } : {}),
+    ...(input.operatorWaitMs != null ? { operator_wait_ms: input.operatorWaitMs } : {}),
   };
 }
 
@@ -277,15 +283,20 @@ export async function startCotoRealJob(
     lockedTotalCentavos?: number;
     basketHash?: string;
     escrowDeadline?: number;
+    operatorWaitMs?: number;
   },
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string> {
   if (!env.SANDBOX_URL) throw new Error('checkout is off: no SANDBOX_URL');
+  const minutes = checkoutConfig(await getConfig(), env).coto.operatorWaitMinutes;
   const { base, headers } = remote(env);
   const res = await fetch(`${base}/jobs`, {
     method: 'POST',
     headers,
-    body: JSON.stringify(cotoRealJobBody(orderId, items, input)),
+    body: JSON.stringify(cotoRealJobBody(orderId, items, {
+      ...input,
+      operatorWaitMs: input.operatorWaitMs ?? minutes * 60_000,
+    })),
   });
   if (!res.ok) throw new Error(`sandbox answered ${res.status}`);
   const body = (await res.json()) as { job_id?: string };

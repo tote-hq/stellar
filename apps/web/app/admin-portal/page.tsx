@@ -68,7 +68,8 @@ export default function AdminDesk() {
   const [notes, setNotes] = useState<Note[]>([]);
   const [filter, setFilter] = useState<'open' | 'all'>('open');
   const [expired, setExpired] = useState(false);
-  const [ready, setReady] = useState(false);
+  const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [attempt, setAttempt] = useState(0);
   const [copied, setCopied] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
@@ -80,7 +81,10 @@ export default function AdminDesk() {
         if (!stop) setExpired(true);
         return;
       }
-      if (!session.ok) return;
+      if (!session.ok) {
+        if (!stop) setPhase((current) => (current === 'ready' ? current : 'error'));
+        return;
+      }
       const token = (await session.json()) as { csrf?: string };
       if (!stop && token.csrf) setCsrf(token.csrf);
       const res = await fetch('/api/admin/notifications', { cache: 'no-store' });
@@ -88,11 +92,14 @@ export default function AdminDesk() {
         if (!stop) setExpired(true);
         return;
       }
-      if (!res.ok) return;
+      if (!res.ok) {
+        if (!stop) setPhase((current) => (current === 'ready' ? current : 'error'));
+        return;
+      }
       const body = (await res.json()) as { notifications?: Note[] };
       if (!stop) {
         setExpired(false);
-        setReady(true);
+        setPhase('ready');
         setNotes(body.notifications ?? []);
       }
     };
@@ -104,7 +111,7 @@ export default function AdminDesk() {
       clearInterval(timer);
       clearInterval(clock);
     };
-  }, []);
+  }, [attempt]);
 
   const unread = notes.filter((note) => note.readAt === null).length;
   const shown = visibleNotes(notes, filter);
@@ -114,7 +121,7 @@ export default function AdminDesk() {
       <AdminHeader current="pedidos" />
       <div className={styles.pageHead}>
         <h1 id="admin-pedidos-title">Pedidos</h1>
-        <span className={styles.muted}>{unread} sin atender</span>
+        <span className={styles.muted}>{phase === 'ready' ? `${unread} sin atender` : '…'}</span>
       </div>
       {expired ? (
         <p role="alert" className={styles.deskWrap}>
@@ -143,7 +150,23 @@ export default function AdminDesk() {
             </button>
           </div>
           <div data-testid="admin-notifications-scroll" className={styles.deskWrap} style={{ overflowY: 'auto', maxHeight: 'calc(100dvh - 8rem)' }}>
-            {ready && shown.length === 0 ? (
+            {phase === 'error' ? (
+              <p role="alert">
+                No pudimos cargar los pedidos.{' '}
+                <button
+                  type="button"
+                  data-testid="admin-orders-retry"
+                  style={{ minHeight: 44, minWidth: 44 }}
+                  onClick={() => {
+                    setPhase('loading');
+                    setAttempt((current) => current + 1);
+                  }}
+                >
+                  Reintentar
+                </button>
+              </p>
+            ) : null}
+            {phase === 'ready' && shown.length === 0 ? (
               <p>{filter === 'open' ? 'No hay pedidos para atender.' : 'Todavía no hay pedidos.'}</p>
             ) : null}
             <div className={styles.deskCard}>
@@ -151,6 +174,7 @@ export default function AdminDesk() {
                 className={styles.deskTable}
                 style={{ width: '100%', borderCollapse: 'separate', borderSpacing: '0 8px' }}
                 aria-labelledby="admin-pedidos-title"
+                aria-busy={phase === 'loading'}
               >
                 <thead>
                   <tr>
@@ -162,6 +186,16 @@ export default function AdminDesk() {
                   </tr>
                 </thead>
                 <tbody>
+                  {phase === 'loading' ? (
+                    <tr data-testid="admin-orders-loading">
+                      <td colSpan={5} style={{ padding: '0.75rem' }}>
+                        <p className={styles.loadingLine}>
+                          <span className={styles.spinner} aria-hidden="true" />
+                          Cargando pedidos…
+                        </p>
+                      </td>
+                    </tr>
+                  ) : null}
                   {shown.map((note) => {
                     const border = statusBorder(note.readAt);
                     const chip = noteKindChip(note.kind);

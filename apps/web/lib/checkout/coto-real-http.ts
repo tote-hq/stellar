@@ -31,8 +31,16 @@ import {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BLOCKED = 'Ese súper no se puede pagar desde acá.';
 
-/** Thirty minutes for the operator, thirty for the pay margin, and time to shop. */
+/** Floor: thirty minutes for the operator, thirty for the pay margin, and time to shop. */
 export const COTO_OPERATOR_TIMEOUT_SECS = 2 * 3600;
+
+/**
+ * How long a coto_real_v1 quote locks. The configured wait plus 90 minutes
+ * (pay margin and shopping), and never under two hours.
+ */
+export function cotoOperatorTimeoutSecs(minutes: number): number {
+  return Math.max(COTO_OPERATOR_TIMEOUT_SECS, minutes * 60 + 90 * 60);
+}
 
 type TurnReader = TurnStore['get'];
 let readTurn: TurnReader = (sessionId) => turnStore().get(sessionId);
@@ -170,6 +178,7 @@ export async function postCotoRealQuote(
   }
   const amountCents = arsToUsdCents(quoted.quote.lockCentavos as never, rate.arsPerUsd, 0);
   const amount = centsToUnits(amountCents).toString();
+  const timeoutSecs = cotoOperatorTimeoutSecs(row.coto.operatorWaitMinutes);
   const orderId = toHex(newOrderId());
   const hash = toHex(await basketHash(pricedCart(cart.cartId, lines, quoted.quote.cotoTicketCentavos)));
   const ids = contractIds(DEFAULT_NETWORK);
@@ -198,7 +207,7 @@ export async function postCotoRealQuote(
           },
         }
       : {}),
-    timeoutSecs: COTO_OPERATOR_TIMEOUT_SECS,
+    timeoutSecs,
     totalDisplay: quoted.quote.lockCentavos.toString(),
     retailer: 'coto',
     lines: lines.map((line) => ({
@@ -218,7 +227,7 @@ export async function postCotoRealQuote(
     coverage: 'ok',
     orderId,
     basketHash: hash,
-    timeoutSecs: COTO_OPERATOR_TIMEOUT_SECS,
+    timeoutSecs,
     programId: ids.escrowId,
     usdcMint: ids.usdcId,
     amount,
