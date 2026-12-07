@@ -43,6 +43,14 @@ OTP_ATTEMPT_LIMIT = 5
 # While a challenge is open, the admin screen is only for what a person does on the page.
 _SCREEN_KINDS = {"captcha", "card", "unknown"}
 _RESUME_KINDS = _SCREEN_KINDS
+# Delivery stops a person can act on. Anything else is dropped, log and field.
+_STOP_REASONS = {
+    "address_popup",
+    "pickup_control_missing",
+    "no_branches",
+    "delivery_unverified",
+    "save_missing",
+}
 # Do not press Pay with less than this left before the escrow deadline (R7).
 PAY_MIN_REMAINING_S = 30 * 60
 
@@ -444,7 +452,15 @@ async def _apply_resume(job, driver, where: str, phases, state: dict, now_ms) ->
     return None
 
 
-async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, origin) -> dict:
+def _stop_reason(result: dict) -> str | None:
+    """A named delivery stop, or nothing. A reason outside the set is dropped."""
+    reason = result.get("reason")
+    if reason in _STOP_REASONS:
+        return reason
+    return None
+
+
+async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, origin, reason=None) -> dict:
     from coto_live import bind_job_page, unbind_job_page
 
     job["status"] = "running"
@@ -459,6 +475,9 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
         field_ref=field_ref,
         wait_ms=_operator_wait_ms(job),
     )
+    # Stored only after the challenge exists, and only for a reason in the set.
+    if reason in _STOP_REASONS:
+        job["challenge"]["reason"] = reason
     page = getattr(driver, "page", None)
     job_id = str(job.get("job_id") or "")
     state = {"kind": kind}
@@ -472,7 +491,10 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
             return _human_deadline(job, start)
 
         job["viewer_exp"] = deadline()
-        log(f"phase={where} code=needs_human")
+        if reason in _STOP_REASONS:
+            log(f"phase={where} code=needs_human reason={reason}")
+        else:
+            log(f"phase={where} code=needs_human")
         while now_ms() < deadline():
             job["viewer_exp"] = deadline()
             interval = BANK_PUSH_POLL_S if state["kind"] == "bank_push" else POLL_S
@@ -760,7 +782,10 @@ async def run_coto_real(job, driver, *, now_ms: Now, sleep: Sleep, log: Log,
                 failed_line=line if isinstance(line, str) else None,
             )
         if result.get("needs_human"):
-            resumed = await _human(job, driver, name, phases, now_ms, sleep, log, token, origin)
+            resumed = await _human(
+                job, driver, name, phases, now_ms, sleep, log, token, origin,
+                _stop_reason(result),
+            )
             if resumed.get("cleared"):
                 # The phase runs once more. Payment is not in this list:
                 # a resume there never clicks pay again.
