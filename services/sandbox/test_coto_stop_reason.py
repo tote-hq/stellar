@@ -1,4 +1,4 @@
-"""A named delivery stop is logged and stored. Any other reason is dropped."""
+"""A named stop is logged and stored. Any other reason is dropped."""
 
 import asyncio
 import unittest
@@ -64,7 +64,7 @@ def _run(driver, logs):
 
 
 def _open_lines(logs):
-    return [line for line in logs if "code=needs_human" in line and "timeout" not in line]
+    return [line for line in logs if "code=needs_human" in line and "code=needs_human_timeout" not in line]
 
 
 class StopReasonTest(unittest.TestCase):
@@ -108,3 +108,73 @@ class StopReasonTest(unittest.TestCase):
             ["phase=delivery code=needs_human reason=delivery_api_unavailable"],
         )
         self.assertEqual(seen["challenge"]["reason"], "delivery_api_unavailable")
+
+    def test_cart_api_unavailable_is_logged_and_stored(self):
+        driver = Scripted({"empty_cart": {"needs_human": True, "reason": "cart_api_unavailable"}})
+        logs = []
+        seen, _out = _run(driver, logs)
+        self.assertEqual(
+            _open_lines(logs),
+            ["phase=empty_cart code=needs_human reason=cart_api_unavailable"],
+        )
+        self.assertEqual(seen["challenge"]["reason"], "cart_api_unavailable")
+
+    def test_cart_not_empty_is_logged_and_stored(self):
+        driver = Scripted({"empty_cart": {"needs_human": True, "reason": "cart_not_empty"}})
+        logs = []
+        seen, _out = _run(driver, logs)
+        self.assertEqual(
+            _open_lines(logs),
+            ["phase=empty_cart code=needs_human reason=cart_not_empty"],
+        )
+        self.assertEqual(seen["challenge"]["reason"], "cart_not_empty")
+
+    def test_line_unverified_is_logged_and_stored(self):
+        driver = Scripted({"shop": {"needs_human": True, "reason": "line_unverified"}})
+        logs = []
+        seen, _out = _run(driver, logs)
+        self.assertEqual(
+            _open_lines(logs),
+            ["phase=shop code=needs_human reason=line_unverified"],
+        )
+        self.assertEqual(seen["challenge"]["reason"], "line_unverified")
+
+    def test_caja_mode_mismatch_is_logged_and_stored(self):
+        driver = Scripted({"checkout": {"needs_human": True, "reason": "caja_mode_mismatch"}})
+        logs = []
+        seen, _out = _run(driver, logs)
+        self.assertEqual(
+            _open_lines(logs),
+            ["phase=checkout code=needs_human reason=caja_mode_mismatch"],
+        )
+        self.assertEqual(seen["challenge"]["reason"], "caja_mode_mismatch")
+
+    def test_caja_slot_missing_is_logged_and_stored(self):
+        driver = Scripted({"checkout": {"needs_human": True, "reason": "caja_slot_missing"}})
+        logs = []
+        seen, _out = _run(driver, logs)
+        self.assertEqual(
+            _open_lines(logs),
+            ["phase=checkout code=needs_human reason=caja_slot_missing"],
+        )
+        self.assertEqual(seen["challenge"]["reason"], "caja_slot_missing")
+
+    def test_caja_card_missing_is_logged_and_stored(self):
+        driver = Scripted({"checkout": {"needs_human": True, "reason": "caja_card_missing"}})
+        logs = []
+        seen, _out = _run(driver, logs)
+        self.assertEqual(
+            _open_lines(logs),
+            ["phase=checkout code=needs_human reason=caja_card_missing"],
+        )
+        self.assertEqual(seen["challenge"]["reason"], "caja_card_missing")
+
+    def test_caja_step_timeout_is_logged_and_stored(self):
+        driver = Scripted({"checkout": {"needs_human": True, "reason": "caja_step_timeout"}})
+        logs = []
+        seen, _out = _run(driver, logs)
+        self.assertEqual(
+            _open_lines(logs),
+            ["phase=checkout code=needs_human reason=caja_step_timeout"],
+        )
+        self.assertEqual(seen["challenge"]["reason"], "caja_step_timeout")
