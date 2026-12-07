@@ -17,6 +17,11 @@ import time
 from typing import Awaitable, Callable
 
 POLL_S = 1.0
+# How often a running phase looks for an operator takeover, and how long a
+# cancelled phase is given to stop. The watch is what makes "Tomar control"
+# land within about a second.
+TAKEOVER_POLL_S = 0.2
+TAKEOVER_CANCEL_S = 2.0
 # A bank-app approval has nothing to type. The page is re-read on this cadence.
 BANK_PUSH_POLL_S = 3.0
 NEEDS_HUMAN_MS = 60_000
@@ -27,13 +32,14 @@ OPERATOR_WAIT_MS = 30 * 60_000
 # Fetch-to-connect only. How long the screen stays up is the socket, not this window.
 SCREEN_TICKET_MS = 60_000
 HIDDEN_RESULT = {"admin_viewer_url", "viewerUrl", "adminViewerUrl", "ticket", "street", "pan", "password", "cvv"}
-_CHALLENGE_KINDS = {"otp", "bank_push", "captcha", "card", "question", "unknown"}
+_CHALLENGE_KINDS = {"otp", "bank_push", "captcha", "card", "question", "unknown", "takeover"}
 _CHALLENGE_LABELS = {
     "otp": "Ingresá el código que te envió el banco.",
     "bank_push": "Aprobá el pago en la app de tu banco.",
     "captcha": "Resolvé la verificación en la página de la tienda.",
     "card": "Completá la tarjeta en la pantalla de la tienda.",
     "unknown": "Hace falta una persona para continuar el pago.",
+    "takeover": "Control tomado por un operador",
 }
 # otp and bank_push have no screen to keep open, so five minutes is the store's
 # default when the page states none. The others use the ten-minute ceiling.
@@ -41,7 +47,7 @@ _SHORT_CHALLENGE_MS = 5 * 60_000
 # Attempts against one challenge id. The count is what the job stores, never the code.
 OTP_ATTEMPT_LIMIT = 5
 # While a challenge is open, the admin screen is only for what a person does on the page.
-_SCREEN_KINDS = {"captcha", "card", "unknown"}
+_SCREEN_KINDS = {"captcha", "card", "unknown", "takeover"}
 _RESUME_KINDS = _SCREEN_KINDS
 # Named stops a person can act on. A reason outside the set is dropped, log and field.
 _STOP_REASONS = {
@@ -469,13 +475,44 @@ def _stop_reason(result: dict) -> str | None:
     return None
 
 
-async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, origin, reason=None) -> dict:
+async def _run_phase(job, coro):
+    """Run one driver phase until it finishes or an operator takes control.
+
+    The takeover flag is read every TAKEOVER_POLL_S. When it is set, the
+    phase task is cancelled and given TAKEOVER_CANCEL_S to stop. The flag
+    is cleared here: control is about to be human. The returned dict is
+    what ``one`` turns into a takeover challenge. A phase that finishes
+    with the flag still unset returns its own result, unchanged.
+    """
+    task = asyncio.create_task(coro)
+    try:
+        while True:
+            if isinstance(job, dict) and job.get("takeover_requested"):
+                task.cancel()
+                # wait() does not raise when the phase task itself is cancelled.
+                await asyncio.wait({task}, timeout=TAKEOVER_CANCEL_S)
+                job.pop("takeover_requested", None)
+                return {"needs_human": True, "takeover": True}
+            if task.done():
+                return task.result()
+            await asyncio.wait({task}, timeout=TAKEOVER_POLL_S)
+    finally:
+        if not task.done():
+            task.cancel()
+
+
+async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, origin, reason=None, *, force_kind=None) -> dict:
     from coto_live import bind_job_page, unbind_job_page
 
     job["status"] = "running"
     job["phase"] = "needs_human"
     start = now_ms()
-    kind = await _read_kind(driver)
+    # A takeover already knows its kind. Reading the page would classify a
+    # half-finished step and could log a value from it.
+    if isinstance(force_kind, str) and force_kind:
+        kind = force_kind
+    else:
+        kind = await _read_kind(driver)
     field_ref = await _otp_field_ref(driver) if kind == "otp" else None
     job["challenge"] = _open_challenge(
         kind,
@@ -508,6 +545,9 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
             job["viewer_exp"] = deadline()
             interval = BANK_PUSH_POLL_S if state["kind"] == "bank_push" else POLL_S
             await sleep(interval)
+            # Already human: drop a late takeover flag and leave the challenge.
+            if job.pop("takeover_requested", False):
+                continue
             if job.pop("resume_requested", False):
                 resumed = await _apply_resume(job, driver, where, phases, state, now_ms)
                 if resumed is not None:
@@ -791,22 +831,37 @@ async def run_coto_real(job, driver, *, now_ms: Now, sleep: Sleep, log: Log,
                 failed_line=line if isinstance(line, str) else None,
             )
         if result.get("needs_human"):
+            stopped = bool(result.get("takeover"))
+            if stopped:
+                log(f"phase={name} code=takeover")
             resumed = await _human(
                 job, driver, name, phases, now_ms, sleep, log, token, origin,
                 _stop_reason(result),
+                force_kind="takeover" if stopped else None,
             )
             if resumed.get("cleared"):
                 # The phase runs once more. Payment is not in this list:
                 # a resume there never clicks pay again.
                 if name == "shop":
-                    return await one("shop", await driver.shop(job.get("items") or []))
+                    if stopped:
+                        log(f"phase={name} code=handback")
+                    return await one("shop", await _run_phase(job, driver.shop(job.get("items") or [])))
                 if name == "login":
-                    return await one("login", await driver.login())
+                    if stopped:
+                        log(f"phase={name} code=handback")
+                    return await one("login", await _run_phase(job, driver.login()))
                 if name == "delivery":
                     payload = job.get("_delivery_input")
-                    return await one("delivery", await driver.delivery(payload if isinstance(payload, dict) else {}))
+                    if stopped:
+                        log(f"phase={name} code=handback")
+                    return await one(
+                        "delivery",
+                        await _run_phase(job, driver.delivery(payload if isinstance(payload, dict) else {})),
+                    )
                 if name == "checkout":
-                    return await one("checkout", await driver.checkout())
+                    if stopped:
+                        log(f"phase={name} code=handback")
+                    return await one("checkout", await _run_phase(job, driver.checkout()))
                 return None
             return resumed
         if result.get("needs_shopper"):
@@ -817,7 +872,10 @@ async def run_coto_real(job, driver, *, now_ms: Now, sleep: Sleep, log: Log,
                 payload = job.get("_delivery_input")
                 if isinstance(payload, dict) and resumed.get("field_ref"):
                     payload[str(resumed["field_ref"])] = resumed.get("value")
-                return await one("delivery", await driver.delivery(payload if isinstance(payload, dict) else {}))
+                return await one(
+                    "delivery",
+                    await _run_phase(job, driver.delivery(payload if isinstance(payload, dict) else {})),
+                )
             return None
         if result.get("placed"):
             return _placed(str(result["placed"]), phases)
@@ -825,7 +883,7 @@ async def run_coto_real(job, driver, *, now_ms: Now, sleep: Sleep, log: Log,
             return _fail(name, "payment_declined", phases, "declined")
         return None
 
-    login = await one("login", await driver.login())
+    login = await one("login", await _run_phase(job, driver.login()))
     if login:
         return emit(login)
     delivery_input = dict(job.get("delivery") or {})
@@ -833,26 +891,26 @@ async def run_coto_real(job, driver, *, now_ms: Now, sleep: Sleep, log: Log,
         delivery_input["city"] = str(job.get("city")).strip()
     delivery_input["fulfillment"] = job.get("fulfillment") or delivery_input.get("fulfillment") or "home"
     job["_delivery_input"] = delivery_input
-    delivery = await one("delivery", await driver.delivery(delivery_input))
+    delivery = await one("delivery", await _run_phase(job, driver.delivery(delivery_input)))
     if delivery:
         return emit(delivery)
-    emptied = await one("empty_cart", await driver.empty_cart())
+    emptied = await one("empty_cart", await _run_phase(job, driver.empty_cart()))
     if emptied:
         return emit(emptied)
     if not phase_order_ok(phases + ["shop"]):
         phases.append("shop")
         return emit(_fail("shop", "phase_order", phases))
-    shopped = await one("shop", await driver.shop(job.get("items") or []))
+    shopped = await one("shop", await _run_phase(job, driver.shop(job.get("items") or [])))
     if shopped:
         return emit(shopped)
-    checked = await one("checkout", await driver.checkout())
+    checked = await one("checkout", await _run_phase(job, driver.checkout()))
     if checked:
         return emit(checked)
     # The live driver reads the pay page and presses once. A subclass that
     # scripts payment() (the phase tests) keeps that call.
     if _uses_pay_guard(driver):
         return emit(await _guarded_payment(job, driver, phases, now_ms, sleep, log, token, origin))
-    paid = await one("payment", await driver.payment())
+    paid = await one("payment", await _run_phase(job, driver.payment()))
     if paid:
         return emit(paid)
     return emit(_fail("payment", "payment_failed", phases))
