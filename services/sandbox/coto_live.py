@@ -18,6 +18,7 @@ from coto_real import run_coto_real
 
 _COTO_PREFIX = "https://www.coto.com.ar/"
 _ADD_WAIT_MS = 10_000
+LOGIN_FORM_MS = 15_000
 # Exact cart labels only. A word boundary after Agregar also matches
 # "Agregar a favoritos" and "Agregar a mi lista".
 _ADD_BUTTON = re.compile(r"^\s*Agregar(?: al carrito)?\s*$", re.I)
@@ -279,11 +280,19 @@ class LiveCotoDriver:
         await self.page.goto("https://www.coto.com.ar/ingresar", wait_until="domcontentloaded")
         user = self.page.get_by_label(re.compile(r"Documento|E-mail|Usuario", re.I))
         password = self.page.get_by_label(re.compile(r"Contraseña", re.I))
+        try:
+            await user.first.wait_for(state="visible", timeout=LOGIN_FORM_MS)
+        except Exception:
+            pass
         if await user.count() == 0 or await password.count() == 0:
             return {"needs_human": True}
         await user.first.fill(self._user)
         await password.first.fill(self._password)
         button = self.page.get_by_role("button", name=re.compile(r"^Ingresar$", re.I))
+        try:
+            await button.first.wait_for(state="visible", timeout=5_000)
+        except Exception:
+            pass
         if await button.count() == 0:
             return {"needs_human": True}
         await button.first.click()
