@@ -11,8 +11,20 @@ from urllib.parse import urlsplit
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from coto_control import control_state
 from coto_real import consume_screen_ticket, screen_open, screen_ticket_admin, watch_coto_viewer
 from manual_store import ManualStore
+from rfb_gate import RfbInputGate
+
+
+class _LiveInput:
+    """Whether a person holds this job. The gate reads it on every message."""
+
+    def __init__(self, job: dict) -> None:
+        self._job = job
+
+    def __bool__(self) -> bool:
+        return control_state(self._job) == "human"
 
 
 def parent_origins() -> list[str]:
@@ -234,14 +246,23 @@ class ManualSessions:
         tasks = []
         try:
             reader, writer = await asyncio.open_connection('127.0.0.1', 5901)
+            # One gate per connection. allow_input is re-read on each framed
+            # message, so a takeover mid-session starts forwarding on the next one.
+            gate = RfbInputGate()
+            gate.allow_input = _LiveInput(job)
 
             async def upstream():
                 while True:
                     data = await ws.receive_bytes()
                     if len(data) > 1_048_576:
                         return
-                    writer.write(data)
-                    await writer.drain()
+                    try:
+                        forwarded = gate.feed(data)
+                    except ValueError:
+                        return
+                    if forwarded:
+                        writer.write(forwarded)
+                        await writer.drain()
 
             async def downstream():
                 while data := await reader.read(65536):
