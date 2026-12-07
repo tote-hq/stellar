@@ -12,12 +12,13 @@ _PICKUP = {"fulfillment": "pickup", "street": "Montevideo", "number": "1951"}
 
 
 class Node:
-    def __init__(self, role, name="", text="", visible=True, sticky=False, children=None):
+    def __init__(self, role, name="", text="", visible=True, sticky=False, children=None, classes=None):
         self.role = role
         self.name = name
         self.text = text
         self.visible = visible
         self.sticky = sticky
+        self.classes = list(classes or [])
         self.children = []
         self.parent = None
         self.page = None
@@ -75,6 +76,16 @@ def _popup(text, *names, role="dialog", sticky=False):
     return Node(role, text=text, sticky=sticky, children=[_button(name) for name in names])
 
 
+def _popover(text, *names, sticky=False):
+    return Node(
+        "div",
+        text=text,
+        sticky=sticky,
+        classes=["popover-custom"],
+        children=[_button(name) for name in names],
+    )
+
+
 class Keyboard:
     def __init__(self, page):
         self.page = page
@@ -125,6 +136,8 @@ class Locator:
     def _match(self, node):
         if self.selector == "body *":
             return True
+        if self.selector == ".popover-custom":
+            return "popover-custom" in node.classes
         if self.selector == "div":
             return node.role == "div"
         if self.selector == "body":
@@ -207,68 +220,51 @@ def _run(page, order):
 
 
 class CotoOverlaysTest(unittest.TestCase):
-    def test_pickup_closes_even_when_the_address_matches(self):
+    def test_address_popup_action_confirms_pickup_and_either_home_address(self):
         self.assertEqual(
             address_popup_action("Montevideo 1951 Confirmar Cambiar", {"fulfillment": "pickup"}),
-            "close",
+            "confirm",
         )
-
-    def test_home_confirms_a_matching_address_ignoring_case_accents_and_space(self):
         self.assertEqual(
             address_popup_action("Montevideo 1951 Confirmar Cambiar", _HOME),
             "confirm",
         )
         self.assertEqual(address_popup_action("MONTEVIDÉO   1951", _HOME), "confirm")
-
-    def test_home_changes_a_different_street_or_a_missing_number(self):
         self.assertEqual(
             address_popup_action("Defensa 1200 Confirmar Cambiar", _HOME),
-            "change",
+            "confirm",
         )
         self.assertEqual(
             address_popup_action("Montevideo 1951 Confirmar Cambiar", {"street": "Montevideo"}),
-            "change",
+            "confirm",
         )
 
-    def test_pickup_clicks_close_and_never_confirm(self):
-        page = FakePage([_popup("Montevideo 1951", "Confirmar", "Cambiar", "Cerrar", role="div")])
-        result = _run(page, _PICKUP)
-        self.assertEqual(result, {"cleared": ["address_popup"]})
-        self.assertEqual(page.clicks, ["Cerrar"])
-        self.assertNotIn("Confirmar", page.clicks)
-        self.assertEqual(page.presses, [])
-        self.assertNotIn("Montevideo", json.dumps(result))
+    def test_popover_custom_confirms_for_pickup_and_for_home(self):
+        for order in (_PICKUP, _HOME):
+            page = FakePage([_popover("Montevideo 1951", "Confirmar", "Cambiar")])
+            result = _run(page, order)
+            self.assertEqual(result, {"cleared": ["address_popup"]})
+            self.assertEqual(page.clicks, ["Confirmar"])
+            self.assertNotIn("Cambiar", page.clicks)
+            self.assertEqual(page.presses, [])
+            self.assertNotIn("Montevideo", json.dumps(result))
 
-    def test_pickup_without_a_close_button_presses_escape(self):
-        page = FakePage([_popup("Montevideo 1951", "Confirmar", "Cambiar", role="div")])
-        result = _run(page, _PICKUP)
-        self.assertEqual(result, {"cleared": ["address_popup"]})
-        self.assertEqual(page.presses, ["Escape"])
-        self.assertNotIn("Confirmar", page.clicks)
-        self.assertNotIn("Montevideo", json.dumps(result))
-
-    def test_home_match_clicks_confirm(self):
-        page = FakePage([_popup("Montevideo 1951", "Confirmar", "Cambiar")])
-        result = _run(page, _HOME)
-        self.assertEqual(result, {"cleared": ["address_popup"]})
-        self.assertEqual(page.clicks, ["Confirmar"])
-        self.assertNotIn("Montevideo", json.dumps(result))
-
-    def test_home_with_a_different_address_clicks_change(self):
+    def test_dialog_fallback_confirms_and_never_clicks_change(self):
         page = FakePage([_popup("Defensa 1200", "Confirmar", "Cambiar")])
         result = _run(page, _HOME)
         self.assertEqual(result, {"cleared": ["address_popup"]})
-        self.assertEqual(page.clicks, ["Cambiar"])
-        self.assertNotIn("Confirmar", page.clicks)
+        self.assertEqual(page.clicks, ["Confirmar"])
+        self.assertNotIn("Cambiar", page.clicks)
+        self.assertNotIn("Defensa", json.dumps(result))
 
-    def test_address_popup_that_stays_visible_needs_a_person_after_two_tries(self):
+    def test_popover_that_stays_visible_needs_a_person_after_two_confirms(self):
         page = FakePage([
-            _popup("Montevideo 1951", "Confirmar", "Cambiar", "Cerrar", sticky=True),
+            _popover("Montevideo 1951", "Confirmar", "Cambiar", sticky=True),
         ])
         result = _run(page, _PICKUP)
         self.assertEqual(result, {"needs_human": True, "reason": "address_popup"})
-        self.assertEqual(page.clicks, ["Cerrar", "Cerrar"])
-        self.assertNotIn("Confirmar", page.clicks)
+        self.assertEqual(page.clicks, ["Confirmar", "Confirmar"])
+        self.assertNotIn("Cambiar", page.clicks)
         self.assertNotIn("Montevideo", json.dumps(result))
 
     def test_cookie_banner_clicks_reject_and_never_accept_all(self):
@@ -319,8 +315,8 @@ class CotoOverlaysTest(unittest.TestCase):
         ])
         result = _run(page, _PICKUP)
         self.assertEqual(result, {"cleared": ["address_popup", "cookie_banner"]})
-        self.assertEqual(page.clicks, ["Cerrar", "Rechazar"])
-        self.assertNotIn("Confirmar", page.clicks)
+        self.assertEqual(page.clicks, ["Confirmar", "Rechazar"])
+        self.assertNotIn("Cambiar", page.clicks)
         self.assertNotIn("Aceptar todas", page.clicks)
         self.assertNotIn("Montevideo", json.dumps(result))
 

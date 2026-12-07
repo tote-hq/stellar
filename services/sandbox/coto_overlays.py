@@ -1,8 +1,8 @@
-"""Coto page overlays: saved-address popup, cookie banner, and promo dialogs.
+"""Coto page overlays: saved-address popover, cookie banner, and promo dialogs.
 
-`address_popup_action` decides confirm, change, or close. `clear_overlays`
-applies that decision. Popup text is an address: it is used for the decision
-and never returned.
+`address_popup_action` always confirms. Confirmar only dismisses the tooltip;
+the delivery mode is set afterwards. `clear_overlays` applies that decision.
+Popup text is an address: it is an input to the decision and never returned.
 """
 
 import re
@@ -16,6 +16,7 @@ _ACCEPT = re.compile(r"aceptar", re.I)
 
 
 def _normalize(text: str) -> str:
+    """Casefold, strip accents, and collapse whitespace for address comparison."""
     folded = str(text or "").casefold()
     stripped = "".join(
         char
@@ -25,22 +26,15 @@ def _normalize(text: str) -> str:
     return re.sub(r"\s+", " ", stripped).strip()
 
 
-def _missing(value) -> bool:
-    return value is None or str(value).strip() == ""
-
-
 def address_popup_action(popup_text: str, order: dict) -> str:
-    """Return confirm, change, or close. Pickup is never confirmed."""
-    if order.get("fulfillment") == "pickup":
-        return "close"
-    street = order.get("street")
-    number = order.get("number")
-    if _missing(street) or _missing(number):
-        return "change"
-    text = _normalize(popup_text)
-    if _normalize(street) in text and _normalize(number) in text:
-        return "confirm"
-    return "change"
+    """Return confirm for every input.
+
+    Confirmar only dismisses the header tooltip. Pickup and home both set
+    the mode afterwards, so Cambiar — which navigates away — is never chosen.
+    The text and the order stay the decision inputs and are not returned.
+    """
+    del popup_text, order
+    return "confirm"
 
 
 async def _first_visible(locator):
@@ -101,6 +95,9 @@ async def _find_address_popup(page):
         return None
     if await _first_visible(page.get_by_role("button", name=_CAMBIAR)) is None:
         return None
+    popover = await _container_with_address_buttons(page.locator(".popover-custom"), last=False)
+    if popover is not None:
+        return popover
     dialog = await _container_with_address_buttons(page.get_by_role("dialog"), last=False)
     if dialog is not None:
         return dialog
