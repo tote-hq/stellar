@@ -19,6 +19,7 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
   const [src, setSrc] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [screenNote, setScreenNote] = useState<string | null>(null);
+  const [resumeNote, setResumeNote] = useState<string | null>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const pending = useRef<{ url: string; jobId: string; ticket: string } | null>(null);
 
@@ -77,6 +78,25 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
       });
   }
 
+  function resumeWorker() {
+    setResumeNote(null);
+    void fetch(`/api/admin/orders/${id}/resume`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
+    })
+      .then(async (res) => {
+        if (!res.ok) return 'rejected';
+        const body = (await res.json()) as { result?: string };
+        return body.result === 'accepted' ? 'accepted' : 'rejected';
+      })
+      .then((result) => {
+        setResumeNote(result === 'accepted' ? 'Listo, el agente sigue.' : 'No había nada para continuar.');
+      })
+      .catch(() => {
+        setResumeNote('No había nada para continuar.');
+      });
+  }
+
   return (
     <main data-testid="admin-order" style={{ maxWidth: 40 * 16, margin: '2rem auto', fontFamily: 'system-ui, sans-serif' }}>
       <h1>Pedido</h1>
@@ -109,14 +129,29 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
         </button>
       </form>
       {error ? <p role="alert">{error}</p> : null}
-      <button
-        type="button"
-        data-testid="admin-open-viewer"
-        style={{ minHeight: 44, minWidth: 44 }}
-        onClick={openViewer}
-      >
-        Abrir la pantalla
-      </button>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+        <button
+          type="button"
+          data-testid="admin-open-viewer"
+          style={{ minHeight: 44, minWidth: 44 }}
+          onClick={openViewer}
+        >
+          Abrir la pantalla
+        </button>
+        <button
+          type="button"
+          data-testid="admin-resume"
+          style={{ minHeight: 44, minWidth: 44 }}
+          onClick={resumeWorker}
+        >
+          Continuar
+        </button>
+      </div>
+      {resumeNote ? (
+        <p role="status" data-testid="admin-resume-status">
+          {resumeNote}
+        </p>
+      ) : null}
       {screenNote ? (
         <p role="status" data-testid="admin-viewer-status">
           {screenNote}

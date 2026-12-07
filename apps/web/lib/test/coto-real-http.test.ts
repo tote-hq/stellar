@@ -119,6 +119,14 @@ describe('coto-real quote gates', () => {
     assert.equal(text.includes(NUMBER), false);
   }
 
+  it('a coto_real_v1 quote locks for two hours', async () => {
+    const res = await post({ postalCode: POSTAL, city: 'CABA', fulfillment: 'pickup' }, snapshotTurn());
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.checkoutKind, 'coto_real_v1');
+    assert.equal(body.timeoutSecs, 7200);
+  });
+
   it('quotes past a missing Día snapshot and does not ask to compare again', async () => {
     const res = await post({ postalCode: POSTAL, city: 'CABA', fulfillment: 'pickup' }, undefined);
     assert.equal(res.status, 200);
