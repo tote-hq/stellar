@@ -91,3 +91,20 @@ class StopReasonTest(unittest.TestCase):
         seen, _out = _run(driver, logs)
         self.assertEqual(_open_lines(logs), ["phase=delivery code=needs_human"])
         self.assertNotIn("reason", seen["challenge"])
+
+    def test_home_address_new_is_logged_and_stored(self):
+        driver = Scripted({"delivery": {"needs_human": True, "reason": "home_address_new"}})
+        logs = []
+        seen, _out = _run(driver, logs)
+        self.assertEqual(_open_lines(logs), ["phase=delivery code=needs_human reason=home_address_new"])
+        self.assertEqual(seen["challenge"]["reason"], "home_address_new")
+
+    def test_delivery_api_unavailable_is_logged_and_stored(self):
+        driver = Scripted({"delivery": {"needs_human": True, "reason": "delivery_api_unavailable"}})
+        logs = []
+        seen, _out = _run(driver, logs)
+        self.assertEqual(
+            _open_lines(logs),
+            ["phase=delivery code=needs_human reason=delivery_api_unavailable"],
+        )
+        self.assertEqual(seen["challenge"]["reason"], "delivery_api_unavailable")

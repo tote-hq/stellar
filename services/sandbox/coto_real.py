@@ -50,6 +50,8 @@ _STOP_REASONS = {
     "no_branches",
     "delivery_unverified",
     "save_missing",
+    "home_address_new",
+    "delivery_api_unavailable",
 }
 # Do not press Pay with less than this left before the escrow deadline (R7).
 PAY_MIN_REMAINING_S = 30 * 60
