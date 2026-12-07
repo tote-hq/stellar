@@ -36,10 +36,12 @@ mock.module('@changuito/mcp/compare', {
 
 import type { CheckoutRecord } from '../checkout/store.ts';
 import type { PoolAccount } from '../checkout/operator-pool.ts';
+import type { Sql } from '../db.ts';
 
 const {
   __resetOperatorPoolForTests,
   __seedOperatorAccountForTests,
+  __useSqlPoolForTests,
   acquire,
   queuePosition,
   readAccount,
@@ -110,6 +112,23 @@ const cart = {
     },
   ],
 };
+
+/** postgres.js with `fetch_types: false` sends a JS array parameter as text. */
+function arrayLiteralSql(): { sql: Sql; calls: { text: string; values: unknown[] }[]; marker: { kind: 'in-list' } } {
+  const marker = { kind: 'in-list' as const };
+  const calls: { text: string; values: unknown[] }[] = [];
+  const sql = ((first: unknown, ...values: unknown[]) => {
+    if (Array.isArray(first) && Object.prototype.hasOwnProperty.call(first, 'raw')) {
+      if (values.some((value) => Array.isArray(value))) {
+        throw new Error('malformed array literal');
+      }
+      calls.push({ text: (first as string[]).join(' '), values });
+      return [];
+    }
+    return marker;
+  }) as unknown as Sql;
+  return { sql, calls, marker };
+}
 
 function openEscrow(buyer: string) {
   return {
@@ -470,5 +489,34 @@ describe('operator pool', { concurrency: 1 }, () => {
     const stored = await checkoutStore().get(waiting);
     assert.equal(stored?.outcome, 'refunded');
     assert.equal(stored?.jobId, undefined);
+  });
+
+  it('OP-ARR-1 claims with the in-list helper instead of a JS array', async () => {
+    const { sql, calls, marker } = arrayLiteralSql();
+    __useSqlPoolForTests(sql);
+    await acquire('coto', 'order-arr-1', {
+      reportedIds: ['coto-1'],
+      deadlineMs: Date.now() + 3_600_000,
+    });
+    const claim = calls.find((call) => call.text.includes('for update skip locked'));
+    assert.ok(claim);
+    assert.equal(claim.values.includes(marker), true);
+    assert.equal(claim.values.some((value) => Array.isArray(value)), false);
+  });
+
+  it('OP-ARR-2 queues a busy account without sending a JS array', async () => {
+    const { sql, calls, marker } = arrayLiteralSql();
+    __useSqlPoolForTests(sql);
+    const now = Date.now();
+    const result = await acquire('coto', 'order-arr-2', {
+      reportedIds: ['coto-1', 'coto-2'],
+      now,
+      deadlineMs: now + 10 * 60 * 1000,
+    });
+    assert.equal(result.kind, 'queued');
+    const free = calls.find((call) => call.text.includes("status = 'free'") && !call.text.includes('for update'));
+    assert.ok(free);
+    assert.equal(free.values.includes(marker), true);
+    assert.equal(free.values.some((value) => Array.isArray(value)), false);
   });
 });
