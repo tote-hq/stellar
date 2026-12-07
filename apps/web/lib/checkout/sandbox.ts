@@ -105,6 +105,10 @@ export interface SandboxJob {
   viewerUrl?: string;
   adminViewerUrl?: string;
   ticket?: string;
+  /** Who drives the Coto operator browser. Absent outside a running coto_real job. */
+  control?: 'agent' | 'human' | null;
+  /** Milliseconds of the last control change. Absent when the log is empty. */
+  since?: number | null;
 }
 
 export interface SandboxItem {
@@ -513,6 +517,58 @@ export async function resumeJob(
   }
   if (body.result === 'accepted' || body.result === 'rejected') return body.result;
   throw new Error('sandbox resume failed');
+}
+
+export type ControlTarget = 'human' | 'agent';
+
+/** What the admin control route is allowed to show. Never a job, a ticket, or a URL. */
+export interface ControlResult {
+  result: 'accepted' | 'rejected';
+  control: 'agent' | 'human' | null;
+  phase: string | null;
+  since: number | null;
+}
+
+/**
+ * Asks the worker to give the browser to a person, or back to the agent.
+ * The bearer is the sandbox token. The stamp is the same 12-hex admin id the
+ * resume route sends. The sandbox being off, or a failed call, throws: the
+ * admin route turns that into rejected and does not invent a success.
+ */
+export async function setControl(
+  jobId: string,
+  to: ControlTarget,
+  env: NodeJS.ProcessEnv = process.env,
+  stamp?: string,
+): Promise<ControlResult> {
+  if (!env.SANDBOX_URL) throw new Error('checkout is off: no SANDBOX_URL');
+  const { base, headers } = remote(env);
+  const admin = stamp && /^[0-9a-f]{12}$/.test(stamp) ? `?admin=${stamp}` : '';
+  let res: Response;
+  try {
+    res = await fetch(`${base}/jobs/${encodeURIComponent(jobId)}/control${admin}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ to }),
+      cache: 'no-store',
+    });
+  } catch (err) {
+    throw err instanceof Error ? err : new Error('sandbox control failed');
+  }
+  if (!res.ok) throw new Error(`sandbox answered ${res.status}`);
+  let body: { result?: unknown; control?: unknown; phase?: unknown; since?: unknown };
+  try {
+    body = (await res.json()) as { result?: unknown; control?: unknown; phase?: unknown; since?: unknown };
+  } catch {
+    throw new Error('sandbox control failed');
+  }
+  if (body.result !== 'accepted' && body.result !== 'rejected') throw new Error('sandbox control failed');
+  return {
+    result: body.result,
+    control: body.control === 'agent' || body.control === 'human' ? body.control : null,
+    phase: typeof body.phase === 'string' ? body.phase : null,
+    since: typeof body.since === 'number' ? body.since : null,
+  };
 }
 
 /** Origin of `SANDBOX_URL`, for the admin document's frame-src. Null when it is unset or not a URL. */
