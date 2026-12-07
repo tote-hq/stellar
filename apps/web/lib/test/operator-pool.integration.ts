@@ -17,6 +17,7 @@ import {
   __resetOperatorPoolForTests,
   __useSqlPoolForTests,
   acquire,
+  sweepStale,
 } from '../checkout/operator-pool.ts';
 
 delete process.env.DATABASE_URL;
@@ -115,5 +116,44 @@ describe('operator pool against Postgres', () => {
     if (queued.kind === 'queued') assert.equal(queued.position, 1);
     const busy = await sql`select count(*)::int as n from operator_account where status = 'busy'`;
     assert.equal(Number(busy[0]?.n), 1);
+  });
+
+  it('sweepStale frees a Postgres row locked 156 minutes ago and keeps one locked 149 minutes ago', async () => {
+    await reset(['coto-a', 'coto-b', 'coto-c', 'coto-d']);
+    const now = Date.now();
+    const staleOrder = 'aa'.repeat(32);
+    const freshOrder = 'bb'.repeat(32);
+    await sql`
+      update operator_account
+         set status = 'busy',
+             current_order = ${staleOrder},
+             locked_at = ${new Date(now - 156 * 60 * 1000)}
+       where id = 'coto-a'`;
+    await sql`
+      update operator_account
+         set status = 'busy',
+             current_order = ${freshOrder},
+             locked_at = ${new Date(now - 149 * 60 * 1000)}
+       where id = 'coto-b'`;
+    await sql`
+      update operator_account
+         set status = 'paused',
+             paused_reason = 'captcha',
+             locked_at = ${new Date(now - 200 * 60 * 1000)}
+       where id = 'coto-c'`;
+
+    const freed = await sweepStale(now);
+    assert.deepEqual(freed, ['coto-a']);
+    const rows = await sql`
+      select id, status, current_order
+        from operator_account
+       order by id`;
+    const byId = new Map(rows.map((row) => [String(row.id), row]));
+    assert.equal(byId.get('coto-a')?.status, 'free');
+    assert.equal(byId.get('coto-a')?.current_order, null);
+    assert.equal(byId.get('coto-b')?.status, 'busy');
+    assert.equal(byId.get('coto-b')?.current_order, freshOrder);
+    assert.equal(byId.get('coto-c')?.status, 'paused');
+    assert.equal(byId.get('coto-d')?.status, 'free');
   });
 });

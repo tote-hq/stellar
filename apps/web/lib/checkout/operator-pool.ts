@@ -14,8 +14,11 @@ export type AccountStatus = 'free' | 'busy' | 'paused' | 'off';
 
 /** 30 minutes before the escrow deadline, plus 10 minutes to run the job. */
 export const HEAD_MARGIN_MS = 40 * 60 * 1000;
-/** Escrow window (lib/order.ts DEFAULT_TIMEOUT_SECS) plus five minutes. */
-export const STALE_AFTER_MS = (3600 + 5 * 60) * 1000;
+/**
+ * Longest operator escrow lock tote-hq/changuito-tasks#226 allows
+ * (max(2h, 60 min wait + 90 min) = 150 minutes), plus five minutes.
+ */
+export const STALE_AFTER_MS = (150 + 5) * 60 * 1000;
 
 const QUEUE_KEY = 'operator-queue';
 const QUEUE_TTL_SECONDS = 60 * 60 * 24;
@@ -68,6 +71,31 @@ export type AcquireResult =
 export interface ReleaseResult {
   refundOrderIds: string[];
   promoted: { orderId: string; accountId: string; capRemainingCentavos: number } | null;
+}
+
+/** A checkout row, only the fields a release can be decided from. */
+export interface OperatorFinishRecord {
+  operatorAccountId?: string;
+  payment?: string;
+  outcome?: 'settled' | 'refunded';
+  chargedTotalCentavos?: number;
+}
+
+/**
+ * The release a closed checkout record already implies.
+ * `null` leaves the account locked: no account, no outcome, or an unknown payment.
+ */
+export function finishFromRecord(rec: OperatorFinishRecord): { outcome: string; charged: number } | null {
+  if (!rec.operatorAccountId || rec.payment === 'unknown' || !rec.outcome) return null;
+  if (rec.outcome === 'settled') {
+    return { outcome: 'placed', charged: rec.chargedTotalCentavos ?? 0 };
+  }
+  return { outcome: rec.payment ?? 'not_attempted', charged: 0 };
+}
+
+/** One line for a release that did not come from a job that just finished. No wallet, no amounts. */
+export function logOperatorRelease(kind: 'from_record' | 'order_closed' | 'stale', accountId: string, orderId: string): void {
+  console.error(`[operator-pool] release=${kind} account=${accountId} order=${orderId.slice(0, 8)}`);
 }
 
 const g = globalThis as { __chgOperatorPool?: PoolState };
@@ -547,8 +575,31 @@ export async function releaseIfStale(id: string, now = Date.now()): Promise<bool
   const row = await readRow(id);
   if (!row || row.status !== 'busy' || row.lockedAt == null || !row.currentOrder) return false;
   if (now - row.lockedAt < STALE_AFTER_MS) return false;
-  await release(id, row.currentOrder, 'stale', 0, { now });
+  const orderId = row.currentOrder;
+  await release(id, orderId, 'stale', 0, { now });
+  logOperatorRelease('stale', id, orderId);
   return true;
+}
+
+async function busyIds(): Promise<string[]> {
+  const sql = accountSql();
+  if (sql) {
+    const rows = await sql`select id from operator_account where status = 'busy' order by id`;
+    return rows.map((raw) => String((raw as { id: unknown }).id));
+  }
+  return [...state().accounts.values()]
+    .filter((row) => row.status === 'busy')
+    .map((row) => row.id)
+    .sort();
+}
+
+/** Frees every busy row past {@link STALE_AFTER_MS}. The ids are the ones `releaseIfStale` freed. */
+export async function sweepStale(now = Date.now()): Promise<string[]> {
+  const freed: string[] = [];
+  for (const id of await busyIds()) {
+    if (await releaseIfStale(id, now)) freed.push(id);
+  }
+  return freed;
 }
 
 /** Insert reported ids the table does not have yet, then mirror the rows. */
