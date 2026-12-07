@@ -6,6 +6,7 @@ import {
   PluginTransportError,
 } from '@openzeppelin/relayer-plugin-channels/dist/client/index.js';
 
+import { checkoutStore, type CheckoutRecord } from '../checkout/store.ts';
 import { contractIds } from '../contract-ids.ts';
 import { DEPLOYMENTS } from '../deployments.ts';
 import { DEFAULT_TIMEOUT_SECS } from '../order.ts';
@@ -543,4 +544,71 @@ describe('channels live simulator', () => {
     );
   });
 
+});
+
+describe('channels quote timeout', () => {
+  const MATCH = 'a1'.repeat(32);
+  const MISMATCH = 'a2'.repeat(32);
+  const ABSENT = 'a3'.repeat(32);
+
+  function quoted(orderId: string, timeoutSecs?: number): CheckoutRecord {
+    return {
+      orderId,
+      buyer: BUYER,
+      amount: '1000000',
+      amountCents: 100,
+      basketHash: BASKET,
+      arsPerUsd: 1000,
+      totalDisplay: '1.00',
+      retailer: 'coto',
+      lines: [],
+      handoffUrl: null,
+      createdAt: 1,
+      ...(timeoutSecs === undefined ? {} : { timeoutSecs }),
+    };
+  }
+
+  /** Default loadCheckout: no loadRecord, so prepareOpen reads the checkout store. */
+  function openDeps(func: string): ChannelsDeps {
+    const base = deps({
+      simulator: {
+        async simulate() {
+          return { auth: [entry(BUYER, func)], latestLedger: 1000 };
+        },
+      },
+    });
+    delete base.loadRecord;
+    return base;
+  }
+
+  async function storedPrepare(orderId: string, timeoutSecs: number) {
+    delete process.env.DATABASE_URL;
+    process.env.STELLAR_ESCROW_ID = ESCROW;
+    const fields = input({ orderId, timeoutSecs });
+    return prepareOpen(fields, BUYER, openDeps(buildOpenFuncForBuyer(fields, BUYER)));
+  }
+
+  it('opens a stored 7200s quote when the client sends 7200', async () => {
+    await checkoutStore().set(quoted(MATCH, 7200));
+    const prepared = await storedPrepare(MATCH, 7200);
+    assert.equal(prepared.kind, 'sign');
+  });
+
+  it('refuses a stored 7200s quote when the client sends 3600', async () => {
+    await checkoutStore().set(quoted(MISMATCH, 7200));
+    await assert.rejects(
+      () => storedPrepare(MISMATCH, 3600),
+      (err: unknown) => err instanceof ChannelsFailure && err.status === 409 && err.code === 'channels_record',
+    );
+  });
+
+  it('treats a missing timeoutSecs as the one-hour default', async () => {
+    await checkoutStore().set(quoted(ABSENT));
+    const prepared = await storedPrepare(ABSENT, DEFAULT_TIMEOUT_SECS);
+    assert.equal(prepared.kind, 'sign');
+    await assert.rejects(
+      () => storedPrepare(ABSENT, 7200),
+      (err: unknown) => err instanceof ChannelsFailure && err.status === 409 && err.code === 'channels_record',
+    );
+  });
 });

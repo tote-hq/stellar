@@ -614,6 +614,7 @@ async function loadCheckout(orderId: string): Promise<ChannelsRecord | null> {
     basketHash: rec.basketHash,
     openSig: rec.openSig,
     openAttemptSig: rec.openAttemptSig,
+    ...(typeof rec.timeoutSecs === 'number' ? { timeoutSecs: rec.timeoutSecs } : {}),
   };
 }
 
