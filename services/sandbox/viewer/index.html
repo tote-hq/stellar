@@ -12,6 +12,7 @@ header button,header input{padding:8px;border:1px solid #9ca3af;border-radius:4p
 header input{width:140px}
 #status{flex:1}
 header button,header input{cursor:pointer;min-height:44px}
+header button{min-width:44px}
 #screen{flex:1;min-height:180px;overflow:auto;background:#fff}
 /* Card step. width:100% plus padding overflowed the iframe under content-box,
    and #card-form input beat .kinds input, so the radios stretched to the pill.
@@ -95,8 +96,15 @@ html[data-theme="dark"][data-part=form], html[data-theme="dark"][data-part=form]
 <header>
   <span id="status" role="status">Conectando / Connecting…</span>
   <button id="reconnect" type="button">Reconectar / Reconnect</button>
-  <label>Teclado / Keyboard <input id="keyboard" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Teclado remoto / Remote keyboard"></label>
+  <label>Teclado / Keyboard <input id="keyboard" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Teclado remoto / Remote keyboard"></label>
+  <button id="type-keys" type="button">Tipear</button>
   <button id="tab" type="button">Tab ↹</button>
+  <button id="enter" type="button">Enter</button>
+  <button id="esc" type="button">Esc</button>
+  <button id="left" type="button" aria-label="Flecha izquierda / Left">←</button>
+  <button id="up" type="button" aria-label="Flecha arriba / Up">↑</button>
+  <button id="right" type="button" aria-label="Flecha derecha / Right">→</button>
+  <button id="down" type="button" aria-label="Flecha abajo / Down">↓</button>
   <button id="backspace" type="button">⌫</button>
 </header>
 <form id="card-form" autocomplete="on">

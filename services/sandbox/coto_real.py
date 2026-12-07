@@ -2,15 +2,14 @@
 
 Phases are login, delivery, empty cart, shop, checkout, payment.
 Delivery runs before shop. Payment uses the card saved on the Coto account.
-This module does not read or send a card number. A signed noVNC URL is
-written only to the log sink.
+This module does not read or send a card number. It does not build or log
+a viewer URL.
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
-import hmac
 import os
 import re
 import secrets
@@ -192,8 +191,16 @@ def phase_order_ok(phases: list[str]) -> bool:
     return phases.index("delivery") < phases.index("shop")
 
 
-# sha256(ticket) -> (job_id, expires_ms). The raw ticket is never stored or logged.
-_SCREEN_TICKETS: dict[str, tuple[str, int]] = {}
+# sha256(ticket) -> (job_id, expires_ms, admin). The raw ticket is never stored or logged.
+# admin is 12 hex characters, or "unknown" when the open did not name one.
+_SCREEN_TICKETS: dict[str, tuple[str, int, str]] = {}
+_ADMIN_STAMP = re.compile(r"^[0-9a-f]{12}$")
+
+
+def admin_stamp(admin) -> str:
+    if isinstance(admin, str) and _ADMIN_STAMP.fullmatch(admin):
+        return admin
+    return "unknown"
 
 
 def viewer_open(job) -> bool:
@@ -208,7 +215,7 @@ def screen_open(job) -> bool:
     return isinstance(job, dict) and job.get("mode") in ("coto_real", "dia_operator")
 
 
-def issue_screen_ticket(job, now: int) -> str | None:
+def issue_screen_ticket(job, now: int, admin: str | None = None) -> str | None:
     """Single-use, job-bound ticket. A fresh one is issued on every open click.
 
     With no challenge open, phase does not matter. An open otp or bank_push
@@ -219,13 +226,23 @@ def issue_screen_ticket(job, now: int) -> str | None:
     challenge = job.get("challenge")
     if isinstance(challenge, dict) and challenge.get("kind") not in _SCREEN_KINDS:
         return None
-    dead = [key for key, (_job_id, exp) in _SCREEN_TICKETS.items() if exp <= now]
+    dead = [key for key, row in _SCREEN_TICKETS.items() if row[1] <= now]
     for key in dead:
         _SCREEN_TICKETS.pop(key, None)
     token = secrets.token_urlsafe(32)
     digest = hashlib.sha256(token.encode()).hexdigest()
-    _SCREEN_TICKETS[digest] = (str(job.get("job_id") or ""), now + SCREEN_TICKET_MS)
+    _SCREEN_TICKETS[digest] = (str(job.get("job_id") or ""), now + SCREEN_TICKET_MS, admin_stamp(admin))
     return token
+
+
+def screen_ticket_admin(ticket: str) -> str:
+    """The admin stored with this ticket. Unknown when the ticket is not open."""
+    if not isinstance(ticket, str) or not ticket:
+        return "unknown"
+    row = _SCREEN_TICKETS.get(hashlib.sha256(ticket.encode()).hexdigest())
+    if row is None or len(row) < 3:
+        return "unknown"
+    return row[2]
 
 
 def consume_screen_ticket(ticket: str, job_id: str, now: int) -> bool:
@@ -233,7 +250,7 @@ def consume_screen_ticket(ticket: str, job_id: str, now: int) -> bool:
     row = _SCREEN_TICKETS.get(digest)
     if row is None:
         return False
-    stored, exp = row
+    stored, exp = row[0], row[1]
     if now >= exp:
         _SCREEN_TICKETS.pop(digest, None)
         return False
@@ -261,14 +278,6 @@ async def watch_coto_viewer(job, sleep: Sleep | None = None, now_ms: Now | None 
 def screen_url(job_id: str, origin: str) -> str:
     """Admin screen address. No expiry and no signature: nothing checks either."""
     return f"{origin.rstrip('/')}/viewer/?job={job_id}&part=screen"
-
-
-def viewer_url(job_id: str, token: str, origin: str, exp: int, part: str = "") -> str:
-    sig = hmac.new(token.encode(), f"{job_id}.{exp}".encode(), hashlib.sha256).hexdigest()
-    url = f"{origin.rstrip('/')}/viewer/?job={job_id}&exp={exp}&sig={sig}"
-    if part == "screen":
-        url += "&part=screen"
-    return url
 
 
 def _fail(
@@ -449,11 +458,7 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
             return _human_deadline(job, start)
 
         job["viewer_exp"] = deadline()
-        if token:
-            url = viewer_url(str(job.get("job_id") or ""), token, origin, job["viewer_exp"], part="screen")
-            log(f"phase={where} code=needs_human admin_viewer_url={url}")
-        else:
-            log(f"phase={where} code=needs_human")
+        log(f"phase={where} code=needs_human")
         while now_ms() < deadline():
             job["viewer_exp"] = deadline()
             interval = BANK_PUSH_POLL_S if state["kind"] == "bank_push" else POLL_S

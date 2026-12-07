@@ -1,6 +1,8 @@
 """LV-01…LV-08. LV-09 is the web status test."""
 
 import asyncio
+import os
+import time
 import unittest
 
 from coto_live import LiveCotoDriver
@@ -438,6 +440,310 @@ class ResumeRouteTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException) as caught:
             await self.server.resume(self.job_id, authorization="")
         self.assertEqual(caught.exception.status_code, 401)
+
+
+class _Pw:
+    def __init__(self, chromium):
+        self.chromium = chromium
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        return False
+
+
+class _Chromium:
+    def __init__(self):
+        self.calls = []
+        self.executable_path = "/tmp/chromium-binary"
+
+    async def launch(self, **kwargs):
+        self.calls.append(("launch", kwargs))
+        return _Launched()
+
+    async def launch_persistent_context(self, user_data_dir, **kwargs):
+        self.calls.append(("persistent", user_data_dir, kwargs))
+        return _Launched()
+
+
+class _Launched:
+    pages: list = []
+
+    async def new_page(self):
+        return object()
+
+    async def close(self):
+        return None
+
+
+_PW_PREV: dict = {}
+
+
+def _install_playwright(chromium):
+    import sys
+    from types import ModuleType
+
+    global _PW_PREV
+    _PW_PREV = {name: sys.modules.get(name) for name in ("playwright", "playwright.async_api")}
+    package = _PW_PREV["playwright"] or ModuleType("playwright")
+    api = ModuleType("playwright.async_api")
+    api.async_playwright = lambda: _Pw(chromium)
+    sys.modules["playwright"] = package
+    sys.modules["playwright.async_api"] = api
+    return api
+
+
+def _restore_playwright():
+    import sys
+
+    for name, module in _PW_PREV.items():
+        if module is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = module
+
+
+class ViewerAuditTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        if not _deps():
+            self.skipTest("sandbox dependencies are not installed; uv run python -m unittest")
+        import server
+        from coto_real import _SCREEN_TICKETS
+
+        self.server = server
+        self._token = server.TOKEN
+        server.TOKEN = "screen-audit-token"
+        self._tickets = dict(_SCREEN_TICKETS)
+        _SCREEN_TICKETS.clear()
+        self.job_id = "ab" * 16
+        server.jobs.pop(self.job_id, None)
+
+    def tearDown(self):
+        from coto_real import _SCREEN_TICKETS
+
+        self.server.jobs.pop(self.job_id, None)
+        self.server.TOKEN = self._token
+        _SCREEN_TICKETS.clear()
+        _SCREEN_TICKETS.update(self._tickets)
+
+    def _job(self):
+        job = {
+            "job_id": self.job_id,
+            "status": "running",
+            "phase": "needs_human",
+            "mode": "coto_real",
+            "challenge": {"id": "ch", "kind": "captcha", "audience": "operator"},
+        }
+        self.server.jobs[self.job_id] = job
+        return job
+
+    async def test_lv_aud_1_admin_is_stored_with_the_ticket_and_a_bad_one_is_422(self):
+        import hashlib
+
+        from fastapi import HTTPException
+
+        from coto_real import _SCREEN_TICKETS
+
+        self._job()
+        body = await self.server.job_viewer(self.job_id, admin="abcdef012345")
+        digest = hashlib.sha256(body["ticket"].encode()).hexdigest()
+        self.assertEqual(_SCREEN_TICKETS[digest][2], "abcdef012345")
+        with self.assertRaises(HTTPException) as caught:
+            await self.server.job_viewer(self.job_id, admin="not-an-admin")
+        self.assertEqual(caught.exception.status_code, 422)
+
+    async def test_lv_aud_2_open_and_close_name_the_admin_and_not_the_ticket(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        from coto_real import issue_screen_ticket
+        from manual import ManualSessions
+
+        job = self._job()
+        ticket = issue_screen_ticket(job, int(time.time() * 1000), "abcdef012345")
+        ws = _Socket(ticket)
+
+        async def down(*_args, **_kwargs):
+            raise OSError("no vnc")
+
+        buf = io.StringIO()
+        with patch.dict(os.environ, {"SANDBOX_PUBLIC_URL": "https://sandbox.example"}):
+            with patch("manual.asyncio.open_connection", down):
+                with redirect_stdout(buf):
+                    await ManualSessions()._relay_coto(ws, job)
+        text = buf.getvalue()
+        self.assertIn(f"viewer=open job={self.job_id} admin=abcdef012345", text)
+        self.assertIn(f"viewer=close job={self.job_id} admin=abcdef012345", text)
+        self.assertIn("secs=", text)
+        self.assertNotIn(ticket, text)
+
+    async def test_lv_one_1_a_second_socket_closes_the_first(self):
+        from unittest.mock import patch
+
+        from coto_real import issue_screen_ticket
+        from manual import ManualSessions
+
+        job = self._job()
+        now = int(time.time() * 1000)
+        first = _Socket(issue_screen_ticket(job, now, "abcdef012345"))
+        second = _Socket(issue_screen_ticket(job, now, "abcdef012345"))
+        sessions = ManualSessions()
+        entered = asyncio.Event()
+
+        async def hang(*_args, **_kwargs):
+            entered.set()
+            await asyncio.Event().wait()
+
+        with patch.dict(os.environ, {"SANDBOX_PUBLIC_URL": "https://sandbox.example"}):
+            with patch("manual.asyncio.open_connection", hang):
+                one = asyncio.create_task(sessions._relay_coto(first, job))
+                await asyncio.wait_for(entered.wait(), 2)
+                self.assertIs(sessions.controllers.get(self.job_id), first)
+                two = asyncio.create_task(sessions._relay_coto(second, job))
+                for _ in range(50):
+                    if 1000 in first.closed:
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertIn(1000, first.closed)
+                one.cancel()
+                two.cancel()
+                await asyncio.gather(one, two, return_exceptions=True)
+
+    async def test_resume_logs_the_admin_and_the_result(self):
+        import io
+        from contextlib import redirect_stdout
+
+        self._job()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            out = await self.server.resume(
+                self.job_id, admin="abcdef012345", authorization=f"Bearer {self.server.TOKEN}",
+            )
+        self.assertEqual(out, {"result": "accepted"})
+        self.assertIn(
+            f"viewer=resume job={self.job_id} admin=abcdef012345 result=accepted",
+            buf.getvalue(),
+        )
+        self.assertNotIn("http", buf.getvalue())
+
+
+class _Socket:
+    def __init__(self, ticket, origin="https://sandbox.example"):
+        self.scope = {"subprotocols": ["changuito.viewer", ticket]}
+        self.headers = {"origin": origin}
+        self.closed = []
+
+    async def accept(self, subprotocol=None):
+        self.accepted = subprotocol
+
+    async def close(self, code=1000):
+        self.closed.append(code)
+
+    async def receive_bytes(self):
+        await asyncio.Event().wait()
+
+    async def send_bytes(self, _data):
+        return None
+
+
+class ViewerIsolationTest(unittest.IsolatedAsyncioTestCase):
+    def tearDown(self):
+        _restore_playwright()
+
+    async def test_lv_dead_1_viewer_url_is_gone(self):
+        import inspect
+
+        import coto_real
+
+        self.assertFalse(hasattr(coto_real, "viewer_url"))
+        source = inspect.getsource(coto_real._human)
+        self.assertNotIn("admin_viewer_url", source)
+        self.assertNotIn("viewer_url", source)
+        self.assertIn("code=needs_human", source)
+
+    async def test_lv_iso_1_chromium_gets_the_wrapper_and_a_narrow_env(self):
+        import tempfile
+        from unittest.mock import patch
+
+        from coto_live import run_live
+
+        chromium = _Chromium()
+        _install_playwright(chromium)
+        with tempfile.TemporaryDirectory() as tmp:
+            wrapper = os.path.join(tmp, "browser.sh")
+            open(wrapper, "w").close()
+            job = {"job_id": "job-iso", "account_id": "coto-1", "items": [], "delivery": {}}
+            with patch.dict(os.environ, {"MANUAL_CHROMIUM_WRAPPER": wrapper, "DISPLAY": ":99"}, clear=False):
+                os.environ.pop("SANDBOX_DATA_DIR", None)
+                with patch("coto_live.run_coto_real", _done):
+                    await run_live(job, user="ops-user", password="ops-secret", token="t", origin="https://sandbox.example")
+        self.assertEqual(len(chromium.calls), 1)
+        kind, kwargs = chromium.calls[0]
+        self.assertEqual(kind, "launch")
+        self.assertEqual(kwargs["executable_path"], wrapper)
+        self.assertEqual(set(kwargs["env"]), {"PATH", "DISPLAY", "CHROMIUM_BINARY"})
+
+    async def test_lv_iso_1_a_profile_uses_the_same_narrow_env(self):
+        import tempfile
+        from unittest.mock import patch
+
+        from coto_live import run_live
+
+        chromium = _Chromium()
+        _install_playwright(chromium)
+        with tempfile.TemporaryDirectory() as tmp:
+            wrapper = os.path.join(tmp, "browser.sh")
+            open(wrapper, "w").close()
+            job = {"job_id": "job-iso", "account_id": "coto-1", "items": [], "delivery": {}}
+            env = {"MANUAL_CHROMIUM_WRAPPER": wrapper, "SANDBOX_DATA_DIR": tmp, "DISPLAY": ":99"}
+            with patch.dict(os.environ, env, clear=False):
+                with patch("coto_live.run_coto_real", _done):
+                    await run_live(job, user="ops-user", password="ops-secret", token="t", origin="https://sandbox.example")
+        kind, user_data_dir, kwargs = chromium.calls[0]
+        self.assertEqual(kind, "persistent")
+        self.assertTrue(user_data_dir.endswith("/coto-profiles/coto-1"))
+        self.assertEqual(kwargs["executable_path"], wrapper)
+        self.assertEqual(set(kwargs["env"]), {"PATH", "DISPLAY", "CHROMIUM_BINARY"})
+
+    async def test_lv_iso_2_a_missing_wrapper_does_not_launch(self):
+        import tempfile
+        from unittest.mock import patch
+
+        from coto_live import run_live
+        from coto_real import coto_real_worker
+
+        chromium = _Chromium()
+        _install_playwright(chromium)
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = os.path.join(tmp, "missing.sh")
+            job = {
+                "job_id": "job-iso",
+                "account_id": "coto-1",
+                "items": [{"name": "Leche", "quantity": 1}],
+                "delivery": {"postalCode": "1425", "street": "Calle", "city": "CABA"},
+                "city": "CABA",
+                "fulfillment": "home",
+            }
+            env = {
+                "MANUAL_CHROMIUM_WRAPPER": missing,
+                "COTO_REAL_LIVE": "1",
+                "COTO_OPS_USER": "ops-user",
+                "COTO_OPS_PASSWORD": "ops-secret",
+            }
+            with patch.dict(os.environ, env, clear=False):
+                out = await run_live(job, user="ops-user", password="ops-secret", token="", origin="https://sandbox.example")
+                await coto_real_worker(job)
+        self.assertEqual(out["phase"], "login")
+        self.assertEqual(out["result"]["code"], "ops_unavailable")
+        self.assertEqual(job["phase"], "login")
+        self.assertEqual(job["result"]["code"], "ops_unavailable")
+        self.assertEqual(chromium.calls, [])
+
+
+async def _done(*_args, **_kwargs):
+    return {"status": "done", "phase": "placed", "result": {"payment": "placed"}}
 
 
 if __name__ == "__main__":

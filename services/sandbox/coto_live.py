@@ -11,6 +11,8 @@ import os
 import re
 import time
 import unicodedata
+from collections.abc import Mapping
+from pathlib import Path
 from urllib.parse import quote, urljoin
 
 from coto_fields import pickup_branches, plan_delivery
@@ -103,6 +105,45 @@ def browser_env() -> dict[str, str]:
     env = dict(os.environ)
     env["DISPLAY"] = os.environ.get("DISPLAY", ":99")
     return env
+
+
+_ACCOUNT_ID = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+# One profile directory per account. Jobs are already serial; the lock is the
+# guarantee that two runs never open that directory together.
+_PROFILE_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def coto_profile_dir(account_id, env) -> str | None:
+    """Persistent Chromium profile for one operator account, or None.
+
+    The directory is mode 0700. An id that is not a single path segment, or a
+    missing SANDBOX_DATA_DIR, does not create anything.
+    """
+    if not isinstance(env, Mapping):
+        return None
+    root = env.get("SANDBOX_DATA_DIR")
+    if not isinstance(root, str) or not root.strip():
+        return None
+    text = str(account_id or "").strip().lower()
+    if _ACCOUNT_ID.fullmatch(text) is None:
+        return None
+    path = Path(root) / "coto-profiles" / text
+    path.mkdir(parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
+    return str(path)
+
+
+def _account_lock(account_id: str) -> asyncio.Lock:
+    return _PROFILE_LOCKS.setdefault(account_id, asyncio.Lock())
+
+
+def _chromium_env(binary: str) -> dict[str, str]:
+    """What browser.sh is allowed to see. The service environment stays here."""
+    return {
+        "PATH": "/usr/bin:/bin",
+        "DISPLAY": os.environ.get("DISPLAY", ":99"),
+        "CHROMIUM_BINARY": binary,
+    }
 
 
 _CARD_LABEL = re.compile(
@@ -276,7 +317,27 @@ class LiveCotoDriver:
     def __repr__(self) -> str:
         return "LiveCotoDriver(<redacted>)"
 
+    async def _logged_in(self) -> bool:
+        """Account menu or logout on the live header. No navigation and no click.
+
+        coto.com.ar's header-user (the main bundle served 2026-12-07) renders a
+        button named "Hola {name}" and a "Cerrar sesión" control only when
+        profileService.isLogged is true. Logged out, that element is absent and
+        the header shows "Ingresar" instead.
+        """
+        try:
+            header = self.page.locator("header-user")
+            menu = header.get_by_role("button", name=re.compile(r"\bhola\b", re.I))
+            logout = header.get_by_text(re.compile(r"cerrar sesi[oó]n", re.I))
+            if await _locator_visible(menu):
+                return True
+            return await _locator_visible(logout)
+        except Exception:
+            return False
+
     async def login(self) -> dict:
+        if await self._logged_in():
+            return {"ok": True}
         await self.page.goto("https://www.coto.com.ar/ingresar", wait_until="domcontentloaded")
         user = self.page.get_by_label(re.compile(r"Documento|E-mail|Usuario", re.I))
         password = self.page.get_by_label(re.compile(r"Contraseña", re.I))
@@ -753,22 +814,55 @@ class LiveCotoDriver:
         return "rechazad" in text or "no se pudo cobrar" in text
 
 
-async def run_live(job, *, user: str, password: str, token: str, origin: str) -> dict:
-    from playwright.async_api import async_playwright
+def _safe_account(job) -> str:
+    text = str((job or {}).get("account_id") or "").strip().lower()
+    if _ACCOUNT_ID.fullmatch(text) is None:
+        return ""
+    return text
 
-    async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(headless=False, env=browser_env())
-        page = await browser.new_page()
-        try:
-            driver = LiveCotoDriver(page, user, password)
-            return await run_coto_real(
-                job,
-                driver,
-                now_ms=lambda: int(time.time() * 1000),
-                sleep=asyncio.sleep,
-                log=lambda line: print(line, flush=True),
-                token=token,
-                origin=origin,
-            )
-        finally:
-            await browser.close()
+
+async def run_live(job, *, user: str, password: str, token: str, origin: str) -> dict:
+    from coto_real import _fail
+
+    wrapper = os.environ.get("MANUAL_CHROMIUM_WRAPPER") or ""
+    if not wrapper or not os.path.isfile(wrapper):
+        return _fail("login", "ops_unavailable", [])
+
+    account = _safe_account(job)
+    profile = coto_profile_dir(account, os.environ) if account else None
+    async with _account_lock(account or "-"):
+        from playwright.async_api import async_playwright
+
+        async with async_playwright() as playwright:
+            binary = os.environ.get("MANUAL_CHROMIUM_BINARY") or playwright.chromium.executable_path
+            launched = {
+                "executable_path": wrapper,
+                "headless": False,
+                "env": _chromium_env(binary),
+            }
+            if profile:
+                context = await playwright.chromium.launch_persistent_context(profile, **launched)
+                page = context.pages[0] if context.pages else await context.new_page()
+                close = context.close
+            else:
+                browser = await playwright.chromium.launch(**launched)
+                page = await browser.new_page()
+                close = browser.close
+            try:
+                driver = LiveCotoDriver(page, user, password)
+                reused = await driver._logged_in()
+                # The account id is the path segment. The user, the password,
+                # the cookies and the directory listing are not logged.
+                who = account or "unknown"
+                print(f"coto-pay session={'reused' if reused else 'fresh'} account={who}", flush=True)
+                return await run_coto_real(
+                    job,
+                    driver,
+                    now_ms=lambda: int(time.time() * 1000),
+                    sleep=asyncio.sleep,
+                    log=lambda line: print(line, flush=True),
+                    token=token,
+                    origin=origin,
+                )
+            finally:
+                await close()

@@ -42,7 +42,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
 
   let result;
   try {
-    result = await resumeJob(rec.jobId);
+    const stamp = /^[0-9a-f]{12}$/.test(admin.hash.slice(0, 12)) ? admin.hash.slice(0, 12) : '';
+    result = await resumeJob(rec.jobId, process.env, stamp);
   } catch (err) {
     console.error('[admin/resume]', err instanceof Error ? err.name : 'resume');
     return answer('rejected', 503);

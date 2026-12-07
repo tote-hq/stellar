@@ -33,6 +33,24 @@ export function viewerReadyFromFrame(
   return event.source === frameWindow && event.origin === origin && event.data?.type === 'changuito-viewer-ready';
 }
 
+export const VIEWER_BLANK_NOTE =
+  'La pantalla no cargó. Revisá que VIEWER_PARENT_ORIGINS del sandbox incluya este sitio.';
+
+/** A note once `src` has been set for 6s and the frame has not reported ready. */
+export function viewerLoadNote(readyAt: number | null, srcSetAt: number | null, now: number): string | null {
+  if (srcSetAt == null || readyAt != null) return null;
+  if (now - srcSetAt < 6_000) return null;
+  return VIEWER_BLANK_NOTE;
+}
+
+/**
+ * A ready frame with a ticket waiting is connected.
+ * A ready frame with nothing waiting asks for a fresh ticket.
+ */
+export function viewerFrameReady(pending: boolean): 'connect' | 'reopen' {
+  return pending ? 'connect' : 'reopen';
+}
+
 export type AdminViewerReason = 'closed' | 'unreachable';
 
 export function adminViewerBody(

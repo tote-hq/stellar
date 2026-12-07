@@ -1,6 +1,6 @@
 import { isAdmin, requireAdmin } from '../../../../../../lib/admin/guard.ts';
 import { adminViewerBody } from '../../../../../../lib/admin/viewer-connect.ts';
-import { readCotoViewerOutcome } from '../../../../../../lib/checkout/sandbox.ts';
+import { COTO_VIEWER_FETCH_MS, readCotoViewerOutcome } from '../../../../../../lib/checkout/sandbox.ts';
 import { checkoutStore } from '../../../../../../lib/checkout/store.ts';
 
 export const runtime = 'nodejs';
@@ -20,7 +20,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     const detail = code || message ? { code, message } : undefined;
     return Response.json(adminViewerBody(null, 'closed', detail), { headers: PRIVATE });
   }
-  const outcome = await readCotoViewerOutcome(rec.jobId);
+  const stamp = /^[0-9a-f]{12}$/.test(admin.hash.slice(0, 12)) ? admin.hash.slice(0, 12) : '';
+  const outcome = await readCotoViewerOutcome(rec.jobId, process.env, COTO_VIEWER_FETCH_MS, stamp);
   if (!outcome.viewer) return Response.json(adminViewerBody(null, outcome.reason), { headers: PRIVATE });
   return Response.json(adminViewerBody(outcome.viewer), { headers: PRIVATE });
 }

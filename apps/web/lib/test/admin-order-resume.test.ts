@@ -119,7 +119,7 @@ describe('admin order resume', () => {
     mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input instanceof Request ? input.url : input);
       const headers = new Headers(init?.headers);
-      if (url.endsWith('/resume')) {
+      if (new URL(url).pathname.endsWith('/resume')) {
         resumeCalls.push({ url, authorization: headers.get('authorization') ?? '' });
         return Response.json({ result: 'accepted', ticket: 'secret-ticket', url: 'https://sandbox.test/viewer' });
       }
@@ -170,7 +170,7 @@ describe('admin order resume', () => {
     mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input instanceof Request ? input.url : input);
       const headers = new Headers(init?.headers);
-      if (url.endsWith('/resume')) {
+      if (new URL(url).pathname.endsWith('/resume')) {
         resumeCalls.push({ url, authorization: headers.get('authorization') ?? '' });
         return Response.json({
           result: 'accepted',
@@ -199,7 +199,10 @@ describe('admin order resume', () => {
     assert.deepEqual(JSON.parse(text), { result: 'accepted' });
     assert.equal(resumeCalls.length, 1);
     assert.equal(resumeCalls[0]?.authorization, 'Bearer tok');
-    assert.match(resumeCalls[0]?.url ?? '', new RegExp(`/jobs/${JOB}/resume$`));
+    const called = new URL(resumeCalls[0]?.url ?? '');
+    assert.equal(called.pathname, `/jobs/${JOB}/resume`);
+    const { tokenHash } = await import('../admin/cookie.ts');
+    assert.equal(called.searchParams.get('admin'), (await tokenHash('jti-resume-3')).slice(0, 12));
     __setAdminStoreForTests(null);
   });
 

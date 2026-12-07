@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from coto_real import consume_screen_ticket, screen_open, watch_coto_viewer
+from coto_real import consume_screen_ticket, screen_open, screen_ticket_admin, watch_coto_viewer
 from manual_store import ManualStore
 
 
@@ -218,11 +218,18 @@ class ManualSessions:
         job_id = str(job.get('job_id') or '')
         ticket = protocols[1] if len(protocols) == 2 and protocols[0] == 'changuito.viewer' else ''
         now = int(time.time() * 1000)
+        # Read the admin before consume drops the ticket. A rejected socket
+        # writes no audit line, and the line never contains the ticket.
+        who = screen_ticket_admin(ticket)
         if (ws.headers.get('origin') != origin or not ticket or not screen_open(job)
                 or not consume_screen_ticket(ticket, job_id, now)):
             await ws.close(code=1008)
             return
+        await self.disconnect(job_id)
         await ws.accept(subprotocol='changuito.viewer')
+        self.controllers[job_id] = ws
+        opened = time.monotonic()
+        print(f"viewer=open job={job_id} admin={who}", flush=True)
         writer = None
         tasks = []
         try:
@@ -255,6 +262,10 @@ class ManualSessions:
             if writer:
                 writer.close()
                 await writer.wait_closed()
+            if self.controllers.get(job_id) is ws:
+                self.controllers.pop(job_id, None)
+            secs = max(0, int(time.monotonic() - opened))
+            print(f"viewer=close job={job_id} admin={who} secs={secs}", flush=True)
             try:
                 await ws.close()
             except (RuntimeError, WebSocketDisconnect):

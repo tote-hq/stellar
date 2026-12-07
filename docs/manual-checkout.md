@@ -75,7 +75,18 @@ only as a hash. The viewer form posts the shopper's card to the worker, which
 types it into the merchant form. The card is not written to the job database,
 the event outbox, or the app. Submitting the form again replaces the card until
 the merchant payment request has started; after that the form is refused. The
-remote keyboard remains for verification challenges.
+remote keyboard remains for verification challenges. It has Tab, Enter, Esc,
+the four arrows, and backspace, each at least 44 px. The text box is masked.
+Its characters are sent only when Tipear is pressed, or when Enter is pressed
+in the box, and the box is then cleared.
+
+A Coto operator browser is launched through the same wrapper, with the service
+environment kept out of Chromium. `file://`, `chrome://`, `devtools://` and
+`view-source:` are blocked by the managed policy in the image, and DevTools is
+off. One viewer socket controls that screen; a second socket closes the first.
+The in-frame Reconectar control asks the admin page for a fresh ticket. A frame
+that never reports ready tells the operator to check that `VIEWER_PARENT_ORIGINS`
+includes this site.
 
 `POST /api/checkout/cancel` asks the worker to atomically decide whether the fee
 was earned. Cancellation tombstones prevent a delayed start creating another

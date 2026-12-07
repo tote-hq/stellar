@@ -20,7 +20,6 @@ from coto_real import (
     request_resume,
     run_coto_real,
     screen_url,
-    viewer_url,
     watch_coto_viewer,
 )
 
@@ -112,8 +111,9 @@ class CotoRealTest(unittest.TestCase):
             job, driver, now_ms=lambda: clock["t"], sleep=jump, log=logs.append,
             token="tok", origin="https://sandbox.example",
         ))
-        self.assertTrue(any("code=needs_human admin_viewer_url=" in line for line in logs))
-        self.assertTrue(any("&part=screen" in line for line in logs))
+        self.assertIn("phase=payment code=needs_human", logs)
+        self.assertFalse(any("admin_viewer_url" in line for line in logs))
+        self.assertFalse(any("sig=" in line for line in logs))
         self.assertTrue(any("code=needs_human_timeout" in line for line in logs))
         self.assertNotIn("admin_viewer_url", json.dumps(out))
         self.assertEqual(out["result"]["code"], "needs_human_timeout")
@@ -144,7 +144,8 @@ class CotoRealTest(unittest.TestCase):
         _job, out = run(driver, logs, {"t": 0})
         self.assertEqual(logins["n"], 2)
         self.assertEqual(out["result"]["store_order_id"], "C-7")
-        self.assertTrue(logs[0].startswith("phase=login code=needs_human admin_viewer_url="))
+        self.assertEqual(logs[0], "phase=login code=needs_human")
+        self.assertFalse(any("admin_viewer_url" in line for line in logs))
 
     def test_a_job_without_a_card_reaches_payment_and_places(self):
         driver = Scripted({"payment": {"placed": "C-100"}})
@@ -157,9 +158,7 @@ class CotoRealTest(unittest.TestCase):
         self.assertNotIn("ops_unavailable", json.dumps(out))
         self.assertNotIn("fail", out["phase"])
 
-    def test_viewer_url_is_signed_and_a_job_card_stays_off_the_public_job(self):
-        url = viewer_url("abc", "tok", "https://sandbox.example", 10)
-        self.assertIn("sig=", url)
+    def test_a_job_card_stays_off_the_public_job(self):
         shown = public_job({
             "job_id": "job1",
             "status": "running",

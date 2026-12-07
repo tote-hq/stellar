@@ -405,12 +405,17 @@ async def challenge(job_id: str, body: ChallengeCode, authorization: str = Heade
 
 
 @app.post("/jobs/{job_id}/resume", dependencies=[Depends(auth)])
-async def resume(job_id: str, authorization: str = Header(default="")) -> dict:
+async def resume(job_id: str, admin: str | None = None, authorization: str = Header(default="")) -> dict:
     """Hand the page back to the worker. The worker reclassifies before it acts."""
     auth(authorization)
-    from coto_real import request_resume
+    from coto_real import _ADMIN_STAMP, request_resume
 
-    return {"result": request_resume(jobs.get(job_id))}
+    if admin is not None and _ADMIN_STAMP.fullmatch(admin) is None:
+        raise HTTPException(422, "invalid admin")
+    result = request_resume(jobs.get(job_id))
+    who = admin if admin else "unknown"
+    print(f"viewer=resume job={job_id} admin={who} result={result}", flush=True)
+    return {"result": result}
 
 
 @app.post("/jobs/{job_id}/answer", dependencies=[Depends(auth)])
@@ -425,14 +430,16 @@ async def answer(job_id: str, body: ShopperAnswer) -> dict:
 
 
 @app.get("/jobs/{job_id}/viewer", dependencies=[Depends(auth)])
-async def job_viewer(job_id: str) -> dict:
-    from coto_real import issue_screen_ticket, screen_open, screen_url, viewer_open
+async def job_viewer(job_id: str, admin: str | None = None) -> dict:
+    from coto_real import _ADMIN_STAMP, issue_screen_ticket, screen_open, screen_url, viewer_open
 
+    if admin is not None and _ADMIN_STAMP.fullmatch(admin) is None:
+        raise HTTPException(422, "invalid admin")
     job = jobs.get(job_id)
     if not screen_open(job):
         raise HTTPException(404, "viewer closed")
     now = int(time.time() * 1000)
-    ticket = issue_screen_ticket(job, now)
+    ticket = issue_screen_ticket(job, now, admin)
     if not ticket:
         raise HTTPException(404, "viewer closed")
     if viewer_open(job):
