@@ -23,6 +23,14 @@ async def main():
                           MANUAL_CHROMIUM_WRAPPER=str(root / 'browser.sh'),
                           VIEWER_PARENT_ORIGINS='http://localhost:18080',
                           SANDBOX_CALLBACK_URL='http://127.0.0.1:18080/fixture-events')
+        policy_path = Path('/etc/opt/chrome_for_testing/policies/managed/changuito.json')
+        dockerfile = (root / 'Dockerfile').read_text()
+        assert str(policy_path) in dockerfile, 'Dockerfile does not install the Chrome for Testing policy'
+        assert policy_path.is_file(), 'managed policy is not installed where Chrome for Testing reads it'
+        installed = json.loads(policy_path.read_text())
+        shipped = json.loads((root / 'chromium-policy.json').read_text())
+        assert installed == shipped, 'installed policy does not match chromium-policy.json'
+        assert 'DeveloperToolsAvailability' not in installed
         from server import app
         from manual import sessions
         from fastapi.responses import HTMLResponse
@@ -127,12 +135,25 @@ async def main():
                 except Exception:
                     denied = True
                 assert denied, 'interactive browser could read the worker private file'
+                for url in ('file:///etc/hostname', 'chrome://version'):
+                    detail = ''
+                    blocked = False
+                    try:
+                        await probe.goto(url)
+                    except Exception as exc:
+                        detail = str(exc)
+                        blocked = 'ERR_BLOCKED_BY_ADMINISTRATOR' in detail
+                    assert blocked, f'{url} was not blocked ({detail})'
+                await probe.route('http://merchant.test/**', lambda route: route.fulfill(
+                    content_type='text/html', body='<h1>Prepared checkout fixture</h1>'))
+                await probe.goto('http://merchant.test/checkout')
+                assert 'Prepared checkout fixture' in await probe.content(), 'normal page failed after the policy blocks'
                 await unguarded.close()
                 assert not sessions.store.consume(ticket, job), 'ticket replay accepted'
                 sessions.store.cancel(job)
                 await frame.locator('#status').filter(has_text='Disconnected').wait_for(timeout=10000)
                 assert sessions.store.get(job)['preparedAt'], 'closing lost earned preparation'
-                print('PASS: isolated browser denies worker private files; cross-origin viewer, authenticated RFB, same-session remote typing, cookie/postcode preservation, ticket replay rejection and cancellation disconnect')
+                print('PASS: isolated browser denies worker private files; file:// and chrome:// blocked by the Chrome for Testing policy; a normal page still loads; cross-origin viewer, authenticated RFB, same-session remote typing, cookie/postcode preservation, ticket replay rejection and cancellation disconnect')
                 for browser in browsers:
                     await browser.close()
                 browsers.clear()
@@ -166,9 +187,9 @@ class ViewerScriptTests(unittest.TestCase):
         self.assertIn('min-width:44px', html)
         policy = json.loads((Path(__file__).parent / 'chromium-policy.json').read_text())
         self.assertEqual(policy['URLBlocklist'], ['file://*', 'chrome://*', 'devtools://*', 'view-source:*'])
-        self.assertEqual(policy['DeveloperToolsAvailability'], 2)
+        self.assertNotIn('DeveloperToolsAvailability', policy)
         dockerfile = (Path(__file__).parent / 'Dockerfile').read_text()
-        self.assertIn('/etc/chromium/policies/managed/changuito.json', dockerfile)
+        self.assertIn('/etc/opt/chrome_for_testing/policies/managed/changuito.json', dockerfile)
 
 
 if __name__ == '__main__':
