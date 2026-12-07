@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { applyViewerEvent, consoleChainState, panelState, viewerLoadNote } from '../admin/loading.ts';
+import { applyViewerEvent, consoleChainState, nextWaitDraft, panelState, viewerLoadNote } from '../admin/loading.ts';
 
 describe('admin loading states', () => {
   it('before the first answer the console is loading, not off or empty', () => {
@@ -16,6 +16,20 @@ describe('admin loading states', () => {
     assert.equal(consoleChainState(true, 'operator'), 'operator');
     assert.equal(panelState(true, 0), 'empty');
     assert.equal(panelState(true, 2), 'ready');
+  });
+
+  it('nextWaitDraft shows the server wait until the admin types', () => {
+    assert.equal(nextWaitDraft('', '', '30'), '30');
+    assert.equal(nextWaitDraft('30', '30', '45'), '45');
+    assert.equal(nextWaitDraft('50', '30', '30'), '50');
+  });
+
+  it('nextWaitDraft still fills the first answer when seen is written before the updater runs', () => {
+    let seen = '';
+    const server = '30';
+    const captured = seen;
+    seen = server;
+    assert.equal(nextWaitDraft('', captured, server), '30');
   });
 
   it('the viewer goes idle to opening to ready, and opening to failed at 6s', () => {

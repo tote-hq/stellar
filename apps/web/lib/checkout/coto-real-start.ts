@@ -134,6 +134,14 @@ async function gateOperator(rec: CheckoutRecord, deadlineMs: number): Promise<Re
     dailyCentavos: row.caps.coto.daily_centavos,
     chainOff: current.mode !== 'operator',
   });
+  for (const id of result.expiredOrderIds ?? []) {
+    try {
+      const waiting = await checkoutStore().get(id);
+      if (waiting && !waiting.outcome && !waiting.jobId) await refundLocked(waiting);
+    } catch (err) {
+      console.error('[operator-pool] expired refund', err instanceof Error ? err.name : 'refund');
+    }
+  }
   return applyHold(rec, result);
 }
 

@@ -615,4 +615,105 @@ describe('operator pool', { concurrency: 1 }, () => {
     assert.equal(free?.status, 'free');
     assert.equal(free?.currentOrder, null);
   });
+
+  it('an expired head does not block a free account', async () => {
+    const now = Date.now();
+    const head = '26af20aa' + 'ab'.repeat(28);
+    const next = 'order-after-expired';
+    __seedOperatorAccountForTests(account({
+      id: 'coto-1',
+      status: 'busy',
+      currentOrder: 'order-holder-expired',
+      lockedAt: now,
+    }));
+    assert.equal((await acquire('coto', head, {
+      reportedIds: ['coto-1'],
+      now,
+      deadlineMs: now + 10 * 60 * 1000,
+    })).kind, 'queued');
+    __seedOperatorAccountForTests(account({ id: 'coto-1', status: 'free' }));
+    const logs: string[] = [];
+    const previous = console.error;
+    console.error = (...args: unknown[]) => {
+      logs.push(args.map((part) => String(part)).join(' '));
+    };
+    try {
+      const result = await acquire('coto', next, {
+        reportedIds: ['coto-1'],
+        now,
+        deadlineMs: now + 3 * 60 * 60 * 1000,
+      });
+      assert.equal(result.kind, 'acquired');
+      if (result.kind !== 'acquired') return;
+      assert.equal(result.accountId, 'coto-1');
+      assert.deepEqual(result.expiredOrderIds, [head]);
+      assert.equal(await queuePosition('coto', head), null);
+      assert.equal(await queuePosition('coto', next), null);
+      const row = await readAccount('coto-1');
+      assert.equal(row?.status, 'busy');
+      assert.equal(row?.currentOrder, next);
+      assert.deepEqual(logs, [`[operator-pool] queue=expired chain=coto order=${head.slice(0, 8)}`]);
+    } finally {
+      console.error = previous;
+    }
+  });
+
+  it('a head still inside the margin stays ahead on a busy account', async () => {
+    const now = Date.now();
+    const head = 'order-margin-head';
+    const next = 'order-margin-next';
+    __seedOperatorAccountForTests(account({
+      id: 'coto-1',
+      status: 'busy',
+      currentOrder: 'order-holder-margin',
+      lockedAt: now,
+    }));
+    assert.equal((await acquire('coto', head, {
+      reportedIds: ['coto-1'],
+      now,
+      deadlineMs: now + 90 * 60 * 1000,
+    })).kind, 'queued');
+    const result = await acquire('coto', next, {
+      reportedIds: ['coto-1'],
+      now,
+      deadlineMs: now + 90 * 60 * 1000,
+    });
+    assert.equal(result.kind, 'queued');
+    if (result.kind !== 'queued') return;
+    assert.equal(result.position, 2);
+    assert.deepEqual(result.expiredOrderIds, []);
+    assert.equal(await queuePosition('coto', head), 1);
+    assert.equal(await queuePosition('coto', next), 2);
+  });
+
+  it('a head inside the margin with a free account still goes before the new order', async () => {
+    const now = Date.now();
+    const head = 'order-margin-free-head';
+    const next = 'order-margin-free-next';
+    __seedOperatorAccountForTests(account({
+      id: 'coto-1',
+      status: 'busy',
+      currentOrder: 'order-holder-margin-free',
+      lockedAt: now,
+    }));
+    assert.equal((await acquire('coto', head, {
+      reportedIds: ['coto-1'],
+      now,
+      deadlineMs: now + 90 * 60 * 1000,
+    })).kind, 'queued');
+    __seedOperatorAccountForTests(account({ id: 'coto-1', status: 'free' }));
+    const result = await acquire('coto', next, {
+      reportedIds: ['coto-1'],
+      now,
+      deadlineMs: now + 90 * 60 * 1000,
+    });
+    assert.equal(result.kind, 'queued');
+    if (result.kind !== 'queued') return;
+    assert.equal(result.position, 2);
+    assert.deepEqual(result.expiredOrderIds, []);
+    assert.equal(await queuePosition('coto', head), 1);
+    const row = await readAccount('coto-1');
+    assert.equal(row?.status, 'free');
+    assert.equal(row?.currentOrder, null);
+  });
 });
