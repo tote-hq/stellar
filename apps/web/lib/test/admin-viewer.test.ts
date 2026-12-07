@@ -3,7 +3,13 @@ import { readFileSync } from 'node:fs';
 import { describe, it, mock } from 'node:test';
 
 import { decideAdmin } from '../admin/gate.ts';
-import { adminViewerBody, viewerConnectMessage, viewerReadyFromFrame } from '../admin/viewer-connect.ts';
+import {
+  adminViewerBody,
+  viewerConnectMessage,
+  viewerFrameReady,
+  viewerLoadNote,
+  viewerReadyFromFrame,
+} from '../admin/viewer-connect.ts';
 import { readCotoViewer } from '../checkout/sandbox.ts';
 import type { CheckoutRecord } from '../checkout/store.ts';
 import config from '../../next.config.ts';
@@ -62,6 +68,22 @@ describe('admin Coto viewer', { concurrency: false }, () => {
     assert.equal(viewerReadyFromFrame({ ...ready, origin: 'https://evil.example' }, frame.contentWindow, url), false);
     assert.equal(viewerReadyFromFrame({ ...ready, source: {} }, frame.contentWindow, url), false);
     assert.equal(viewerReadyFromFrame(ready, null, url), false);
+  });
+
+  it('names the parent-origin setting when the frame never reports ready', () => {
+    const note = 'La pantalla no cargó. Revisá que VIEWER_PARENT_ORIGINS del sandbox incluya este sitio.';
+    assert.equal(viewerLoadNote(null, 1_000, 6_999), null);
+    assert.equal(viewerLoadNote(null, 1_000, 7_000), note);
+    assert.equal(viewerLoadNote(6_500, 1_000, 8_000), null);
+    assert.equal(viewerLoadNote(null, null, 8_000), null);
+  });
+
+  it('asks for a new viewer when the frame is ready and nothing is pending', () => {
+    assert.equal(viewerFrameReady(false), 'reopen');
+    assert.equal(viewerFrameReady(true), 'connect');
+    const page = readFileSync(new URL('../../app/admin-portal/orders/[id]/page.tsx', import.meta.url), 'utf8');
+    assert.match(page, /viewerFrameReady/);
+    assert.match(page, /openViewerRef\.current\(\)/);
   });
 
   it('mounts an iframe and does not open a new tab', () => {
@@ -143,7 +165,9 @@ describe('admin Coto viewer', { concurrency: false }, () => {
     const ticket = 'a'.repeat(43);
     const liveUrl = 'https://sandbox.example/viewer/?job=job1&part=screen';
     let mode: 'throw' | 'missing' | 'closed' | 'live' | 'placed' = 'throw';
-    const fetchMock = mock.method(globalThis, 'fetch', async () => {
+    let viewerCall = '';
+    const fetchMock = mock.method(globalThis, 'fetch', async (input: unknown) => {
+      viewerCall = String(input);
       if (mode === 'throw') throw new Error('network');
       if (mode === 'missing') return Response.json({ url: 12 });
       if (mode === 'closed') return new Response('closed', { status: 404 });
@@ -200,6 +224,11 @@ describe('admin Coto viewer', { concurrency: false }, () => {
       assert.equal(body.ticket, ticket);
       assert.equal(body.jobId, 'job1');
       assert.equal(body.reason, undefined);
+      const { tokenHash } = await import('../admin/cookie.ts');
+      const stamp = (await tokenHash('jti-viewer')).slice(0, 12);
+      assert.match(viewerCall, new RegExp(`[?&]admin=${stamp}(?:&|$)`));
+      assert.equal(viewerCall.includes('@'), false);
+      assert.doesNotMatch(viewerCall, /email/i);
 
       mode = 'placed';
       const placed = await (await ask()).json() as { url?: string; ticket?: string; jobId?: string };

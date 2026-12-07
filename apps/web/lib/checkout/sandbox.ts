@@ -475,12 +475,17 @@ export type ResumeResult = 'accepted' | 'rejected';
  * The sandbox being off, or a failed call, throws: the admin route turns that
  * into rejected and does not invent a success.
  */
-export async function resumeJob(jobId: string, env: NodeJS.ProcessEnv = process.env): Promise<ResumeResult> {
+export async function resumeJob(
+  jobId: string,
+  env: NodeJS.ProcessEnv = process.env,
+  adminId?: string,
+): Promise<ResumeResult> {
   if (!env.SANDBOX_URL) throw new Error('checkout is off: no SANDBOX_URL');
   const { base, headers } = remote(env);
+  const admin = adminId && /^[0-9a-f]{12}$/.test(adminId) ? `?admin=${adminId}` : '';
   let res: Response;
   try {
-    res = await fetch(`${base}/jobs/${encodeURIComponent(jobId)}/resume`, {
+    res = await fetch(`${base}/jobs/${encodeURIComponent(jobId)}/resume${admin}`, {
       method: 'POST',
       headers,
       cache: 'no-store',
@@ -544,13 +549,15 @@ export async function readCotoViewerOutcome(
   jobId: string,
   env: NodeJS.ProcessEnv = process.env,
   timeoutMs: number = COTO_VIEWER_FETCH_MS,
+  adminId?: string,
 ): Promise<CotoViewerOutcome> {
   const expected = sandboxOrigin(env);
   if (!expected) return { viewer: null, reason: 'unreachable' };
   const { base, headers } = remote(env);
+  const admin = adminId && /^[0-9a-f]{12}$/.test(adminId) ? `?admin=${adminId}` : '';
   let res: Response;
   try {
-    res = await fetch(`${base}/jobs/${encodeURIComponent(jobId)}/viewer`, {
+    res = await fetch(`${base}/jobs/${encodeURIComponent(jobId)}/viewer${admin}`, {
       headers,
       cache: 'no-store',
       signal: AbortSignal.timeout(timeoutMs),

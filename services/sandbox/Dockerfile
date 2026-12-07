@@ -17,6 +17,10 @@ COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --frozen --no-dev && uv run playwright install chromium
 COPY *.py start.sh browser.sh ./
 RUN chmod 755 /app/browser.sh
+# Playwright's Chromium reads managed policy from this directory on Linux.
+# chrome://, file://, devtools:// and view-source: are blocked, and DevTools is off.
+COPY chromium-policy.json /etc/chromium/policies/managed/changuito.json
+COPY chromium-policy.json /etc/opt/chrome/policies/managed/changuito.json
 COPY viewer/index.html ./viewer/index.html
 COPY --from=viewer /viewer/dist ./viewer/dist
 

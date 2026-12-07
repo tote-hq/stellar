@@ -2,7 +2,7 @@
 
 import { use, useEffect, useRef, useState } from 'react';
 
-import { viewerConnectMessage, viewerReadyFromFrame } from '../../../../lib/admin/viewer-connect.ts';
+import { viewerConnectMessage, viewerFrameReady, viewerLoadNote, viewerReadyFromFrame } from '../../../../lib/admin/viewer-connect.ts';
 
 /** A little longer than the server's viewer fetch, so a slow sandbox still answers. */
 const VIEWER_OPEN_MS = 8_000;
@@ -22,6 +22,10 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
   const [resumeNote, setResumeNote] = useState<string | null>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const pending = useRef<{ url: string; jobId: string; ticket: string } | null>(null);
+  const srcSetAt = useRef<number | null>(null);
+  const readyAt = useRef<number | null>(null);
+  const srcRef = useRef('');
+  srcRef.current = src;
 
   useEffect(() => {
     void fetch('/api/admin/session', { cache: 'no-store' })
@@ -31,11 +35,21 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
       });
   }, []);
 
+  const openViewerRef = useRef(openViewer);
+  openViewerRef.current = openViewer;
+
   useEffect(() => {
     function onMessage(event: MessageEvent) {
       const waiting = pending.current;
+      const viewerUrl = waiting?.url || srcRef.current;
+      if (!viewerUrl) return;
+      if (!viewerReadyFromFrame(event, frame.current?.contentWindow ?? null, viewerUrl)) return;
+      if (viewerFrameReady(waiting != null) === 'reopen') {
+        openViewerRef.current();
+        return;
+      }
       if (!waiting) return;
-      if (!viewerReadyFromFrame(event, frame.current?.contentWindow ?? null, waiting.url)) return;
+      readyAt.current = Date.now();
       const { origin, message } = viewerConnectMessage(waiting.url, waiting.jobId, waiting.ticket);
       frame.current?.contentWindow?.postMessage(message, origin);
       pending.current = null;
@@ -43,6 +57,15 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
   }, []);
+
+  useEffect(() => {
+    if (!src) return;
+    const handle = window.setTimeout(() => {
+      const note = viewerLoadNote(readyAt.current, srcSetAt.current, Date.now());
+      if (note) setScreenNote(note);
+    }, 6_000);
+    return () => window.clearTimeout(handle);
+  }, [src]);
 
   function openViewer() {
     setScreenNote(null);
@@ -69,7 +92,11 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
           return;
         }
         pending.current = next;
-        if (src !== body.url) setSrc(body.url);
+        if (src !== body.url) {
+          srcSetAt.current = Date.now();
+          readyAt.current = null;
+          setSrc(body.url);
+        }
       })
       .catch(() => {
         pending.current = null;

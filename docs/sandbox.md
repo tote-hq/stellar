@@ -293,6 +293,15 @@ Día places the order there is nothing left to finish.
   Pay; the app then refunds (404 → failed). A press writes `pay_started` to
   `pay_journal.sqlite3` under `SANDBOX_DATA_DIR` first. After a restart that
   job answers `payment: unknown` instead of 404, and the app does not refund it.
+- **Coto operator profiles.** With `SANDBOX_DATA_DIR` set, a Coto job keeps its
+  Chromium profile at `$SANDBOX_DATA_DIR/coto-profiles/<account id>` (mode
+  `0700`). That directory holds the Coto session cookies. Those cookies work
+  like a credential: they keep the account logged in, so the next job on that
+  account skips the login form. Deleting `coto-profiles/<id>` forces a fresh
+  login. The log names the account id and whether the session was reused. It
+  does not contain the user, the password, the cookies, or the files in the
+  profile. `SANDBOX_DATA_DIR` is the Railway volume mount (`/data` in
+  `docs/manual-checkout.md`).
 - **One account, one replica.** `railway.json` pins `numReplicas: 1`; scaling
   out would give each replica its own queue on the same account.
 - **Not deployed to Railway yet.** The service is configured but awaits

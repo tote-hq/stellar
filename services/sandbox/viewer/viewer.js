@@ -182,14 +182,33 @@ window.addEventListener('message', event => {
 });
 
 document.getElementById('reconnect').onclick = ready;
-document.getElementById('keyboard').addEventListener('input', event => {
-  for (const character of event.target.value) {
+
+function sendText(value) {
+  for (const character of value) {
     const code = character.codePointAt(0);
     rfb?.sendKey(code > 255 ? 0x01000000 | code : code);
   }
-  event.target.value = '';
+}
+
+const keyboard = document.getElementById('keyboard');
+function typeBox() {
+  const value = keyboard.value;
+  keyboard.value = '';
+  sendText(value);
+}
+document.getElementById('type-keys').onclick = typeBox;
+keyboard.addEventListener('keydown', event => {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  typeBox();
 });
 document.getElementById('tab').onclick = () => rfb?.sendKey(0xff09);
+document.getElementById('enter').onclick = () => rfb?.sendKey(0xff0d);
+document.getElementById('esc').onclick = () => rfb?.sendKey(0xff1b);
+document.getElementById('left').onclick = () => rfb?.sendKey(0xff51);
+document.getElementById('up').onclick = () => rfb?.sendKey(0xff52);
+document.getElementById('right').onclick = () => rfb?.sendKey(0xff53);
+document.getElementById('down').onclick = () => rfb?.sendKey(0xff54);
 document.getElementById('backspace').onclick = () => rfb?.sendKey(0xff08);
 
 pan.addEventListener('input', () => {

@@ -93,7 +93,27 @@ async def main():
                 frame = host.frame_locator('iframe')
                 await frame.locator('#status').filter(has_text='Connected').wait_for(timeout=15000)
                 await frame.locator('#keyboard').fill('manual-test-input')
+                await page.wait_for_function("document.querySelector('#manual-entry').value === ''", timeout=2000)
+                await frame.locator('#type-keys').click()
                 await page.wait_for_function("document.querySelector('#manual-entry').value === 'manual-test-input'", timeout=10000)
+                await page.evaluate("document.querySelector('#manual-entry').value = ''")
+                await frame.locator('#keyboard').fill('abc')
+                await page.wait_for_timeout(200)
+                assert await page.locator('#manual-entry').input_value() == ''
+                await frame.locator('#type-keys').click()
+                await page.wait_for_function("document.querySelector('#manual-entry').value === 'abc'", timeout=10000)
+                await page.evaluate("""() => {
+                  const form = document.createElement('form');
+                  form.id = 'enter-form';
+                  form.addEventListener('submit', event => { event.preventDefault(); window.__entered = true; });
+                  const input = document.createElement('input');
+                  input.id = 'enter-entry';
+                  form.append(input);
+                  document.body.append(form);
+                }""")
+                await page.locator('#enter-entry').focus()
+                await frame.locator('#enter').click()
+                await page.wait_for_function('window.__entered === true', timeout=10000)
                 assert (await context.cookies())[0]['value'] == 'already-authenticated'
                 assert await page.evaluate("localStorage.getItem('postcode')") == '1425'
                 secret_path = Path(data) / 'worker-private-fixture.txt'
@@ -134,6 +154,21 @@ class ViewerScriptTests(unittest.TestCase):
         self.assertNotIn('new RFB', before)
         self.assertIn('new RFB', after)
         self.assertNotIn('new WebSocket', src)
+        self.assertIn('0xff0d', src)
+        self.assertIn('0xff1b', src)
+        self.assertIn('0xff51', src)
+        self.assertIn('0xff54', src)
+        self.assertIn("getElementById('type-keys')", src)
+        self.assertNotIn("keyboard.addEventListener('input'", src)
+        html = (Path(__file__).parent / 'viewer' / 'index.html').read_text()
+        self.assertIn('type="password"', html)
+        self.assertIn('>Tipear<', html)
+        self.assertIn('min-width:44px', html)
+        policy = json.loads((Path(__file__).parent / 'chromium-policy.json').read_text())
+        self.assertEqual(policy['URLBlocklist'], ['file://*', 'chrome://*', 'devtools://*', 'view-source:*'])
+        self.assertEqual(policy['DeveloperToolsAvailability'], 2)
+        dockerfile = (Path(__file__).parent / 'Dockerfile').read_text()
+        self.assertIn('/etc/chromium/policies/managed/changuito.json', dockerfile)
 
 
 if __name__ == '__main__':
