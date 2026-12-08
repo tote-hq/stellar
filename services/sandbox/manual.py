@@ -27,6 +27,39 @@ class _LiveInput:
         return control_state(self._job) == "human"
 
 
+# Close-line labels for input types. Other types are listed by number.
+_COUNT_LABEL = {4: "k4", 5: "p5", 6: "c6"}
+
+
+def format_viewer_counts(counts: dict, dropped: dict) -> str:
+    """Counts for the viewer=close line. No key codes, coordinates, or text."""
+    forwarded = [
+        f"{_COUNT_LABEL[kind]}:{counts[kind]}"
+        for kind in (4, 5, 6)
+        if counts.get(kind)
+    ]
+    other = [
+        str(kind)
+        for kind in sorted(counts)
+        if kind not in _COUNT_LABEL and counts[kind]
+    ]
+    drops = [
+        f"{_COUNT_LABEL.get(kind, str(kind))}:{dropped[kind]}"
+        for kind in sorted(dropped)
+        if dropped[kind]
+    ]
+    drop = ",".join(drops) if drops else "0"
+    return f"in={','.join(forwarded)} drop={drop} other={','.join(other)}"
+
+
+def log_viewer_input_first(job_id: str, *, saw: bool, logged: bool) -> bool:
+    """Print once when a key or pointer message was forwarded."""
+    if saw and not logged:
+        print(f"viewer=input-first job={job_id}", flush=True)
+        return True
+    return logged
+
+
 def parent_origins() -> list[str]:
     return [s.strip() for s in os.environ.get('VIEWER_PARENT_ORIGINS', '').split(',')
             if s.strip().startswith(('https://', 'http://localhost:', 'http://127.0.0.1:'))
@@ -244,6 +277,8 @@ class ManualSessions:
         print(f"viewer=open job={job_id} admin={who}", flush=True)
         writer = None
         tasks = []
+        gate = None
+        input_logged = False
         try:
             reader, writer = await asyncio.open_connection('127.0.0.1', 5901)
             # One gate per connection. allow_input is re-read on each framed
@@ -252,14 +287,19 @@ class ManualSessions:
             gate.allow_input = _LiveInput(job)
 
             async def upstream():
+                nonlocal input_logged
                 while True:
                     data = await ws.receive_bytes()
                     if len(data) > 1_048_576:
                         return
                     try:
+                        before = gate.counts.get(4, 0) + gate.counts.get(5, 0)
                         forwarded = gate.feed(data)
                     except ValueError:
                         return
+                    after = gate.counts.get(4, 0) + gate.counts.get(5, 0)
+                    input_logged = log_viewer_input_first(
+                        job_id, saw=after > before, logged=input_logged)
                     if forwarded:
                         writer.write(forwarded)
                         await writer.drain()
@@ -286,7 +326,10 @@ class ManualSessions:
             if self.controllers.get(job_id) is ws:
                 self.controllers.pop(job_id, None)
             secs = max(0, int(time.monotonic() - opened))
-            print(f"viewer=close job={job_id} admin={who} secs={secs}", flush=True)
+            line = f"viewer=close job={job_id} admin={who} secs={secs}"
+            if gate is not None:
+                line += " " + format_viewer_counts(gate.counts, gate.dropped)
+            print(line, flush=True)
             try:
                 await ws.close()
             except (RuntimeError, WebSocketDisconnect):
