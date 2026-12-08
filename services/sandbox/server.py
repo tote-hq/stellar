@@ -35,6 +35,7 @@ so the app does not refund a charge it can no longer see.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import os
 import time
@@ -685,6 +686,20 @@ _CARD_FORM_BLOCK = re.compile(
 )
 
 
+def viewer_js_hash(path: Path) -> str:
+    """First 12 hex chars of sha256, or dev when the built file is not there yet."""
+    try:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return "dev"
+    return digest[:12]
+
+
+# Computed once at import. A later request must not name a different build.
+VIEWER_JS_DIST = Path(__file__).parent / "viewer" / "dist" / "viewer.js"
+VIEWER_JS_HASH = viewer_js_hash(VIEWER_JS_DIST)
+
+
 def screen_without_card_form(body: str) -> str:
     """Screen mode does not send the card form. Leftover selectors must not name it either."""
     stripped, count = _CARD_FORM_BLOCK.subn('', body, count=1)
@@ -697,6 +712,7 @@ def screen_without_card_form(body: str) -> str:
 async def viewer(part: str = ''):
     body = (Path(__file__).parent / 'viewer' / 'index.html').read_text()
     body = body.replace('__PARENTS__', json.dumps(parent_origins()).replace('<', '\\u003c'))
+    body = body.replace('src="/viewer/viewer.js"', f'src="/viewer/viewer.js?v={VIEWER_JS_HASH}"')
     if part == 'screen':
         body = screen_without_card_form(body)
     return HTMLResponse(body, headers={
@@ -706,4 +722,8 @@ async def viewer(part: str = ''):
 
 @app.get('/viewer/viewer.js')
 async def viewer_script():
-    return FileResponse(Path(__file__).parent / 'viewer' / 'dist' / 'viewer.js', media_type='text/javascript')
+    return FileResponse(
+        VIEWER_JS_DIST,
+        media_type='text/javascript',
+        headers={'Cache-Control': 'no-cache', 'ETag': VIEWER_JS_HASH},
+    )
