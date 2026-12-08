@@ -19,6 +19,8 @@ export interface AccountView {
   currentOrder: string | null;
   lockedAt: number | null;
   pausedReason: string | null;
+  /** Job phase when the console has one. The queue chip is derived from it. */
+  phase?: string | null;
 }
 
 export interface ChallengeView {
@@ -40,7 +42,7 @@ export interface QueueView {
 export interface OrderRowView {
   orderId: string;
   chain: ConsoleChain;
-  chip: 'Pagando' | 'En cola';
+  chip: string;
   detail: string;
 }
 
@@ -136,8 +138,23 @@ function payingDetail(account: AccountView, kind: string | undefined): string {
 }
 
 /**
+ * Queue chip from the job phase.
+ * `needs_human` waits on a person, `payment` is the only "Pagando",
+ * and `queued` is still in line. Every other phase names itself.
+ */
+export function phaseChip(phase: string): string {
+  if (phase === 'needs_human') return 'Esperando al operador';
+  if (phase === 'payment') return 'Pagando';
+  if (phase === 'queued') return 'En cola';
+  return `Comprando · ${phase}`;
+}
+
+/**
  * Paying rows first (busy accounts that hold an order), then the queue
- * by position. A challenge on that account names what the row is waiting on.
+ * by position. The chip comes from the job phase when the account has
+ * one; without a phase it stays "Pagando", so a desk that has not learned
+ * the phase yet does not change its chip. A challenge on that account
+ * names what the row is waiting on.
  */
 export function orderRows(
   accounts: readonly AccountView[],
@@ -151,7 +168,7 @@ export function orderRows(
     paying.push({
       orderId: account.currentOrder,
       chain: account.chain,
-      chip: 'Pagando',
+      chip: account.phase ? phaseChip(account.phase) : 'Pagando',
       detail: payingDetail(account, challenge?.kind),
     });
   }
