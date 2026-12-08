@@ -27,6 +27,7 @@ from coto_api import (
     parse_delivery_options,
     selected_option,
 )
+from coto_cookies import restore_session_cookies, save_session_cookies
 from coto_caja import advance_to_cvv
 from coto_fields import PICKUP_LABEL
 from coto_overlays import _normalize, clear_overlays
@@ -1071,21 +1072,31 @@ async def run_live(job, *, user: str, password: str, token: str, origin: str) ->
                 "headless": False,
                 "env": _chromium_env(binary),
             }
+            # A profile keeps session cookies that Chromium would drop on close.
+            # Restore them before any navigation. Save them again before close
+            # so a login done in this job is there for the next one.
+            context = None
+            restored = 0
             if profile:
                 context = await playwright.chromium.launch_persistent_context(profile, **launched)
-                page = context.pages[0] if context.pages else await context.new_page()
                 close = context.close
             else:
                 browser = await playwright.chromium.launch(**launched)
-                page = await browser.new_page()
                 close = browser.close
             try:
+                if context is not None:
+                    restored = await restore_session_cookies(
+                        context, profile, int(time.time() * 1000)
+                    )
+                    page = context.pages[0] if context.pages else await context.new_page()
+                else:
+                    page = await browser.new_page()
                 driver = LiveCotoDriver(page, user, password)
                 # The account id is the path segment. The user, the password,
                 # the cookies and the directory listing are not logged.
-                # Once the page can answer the delivery read, the line is that
-                # answer, taken after the store opens. A double from before
-                # that read keeps the header word.
+                # `restored` is a count. Once the page can answer the delivery
+                # read, the line is that answer, taken after the store opens.
+                # A double from before that read keeps the header word.
                 who = account or "unknown"
                 if _page_speaks_api(page):
                     await page.goto(_COTO_PREFIX, wait_until="domcontentloaded")
@@ -1093,7 +1104,10 @@ async def run_live(job, *, user: str, password: str, token: str, origin: str) ->
                 else:
                     reused = await driver._logged_in()
                     session = "reused" if reused else "fresh"
-                print(f"coto-pay session={session} account={who}", flush=True)
+                print(
+                    f"coto-pay session={session} account={who} restored={restored}",
+                    flush=True,
+                )
                 return await run_coto_real(
                     job,
                     driver,
@@ -1104,4 +1118,6 @@ async def run_live(job, *, user: str, password: str, token: str, origin: str) ->
                     origin=origin,
                 )
             finally:
+                if context is not None:
+                    await save_session_cookies(context, profile, int(time.time() * 1000))
                 await close()

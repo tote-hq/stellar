@@ -63,12 +63,14 @@ class _Box:
 
 
 class FakePage:
-    def __init__(self, box: _Box):
+    def __init__(self, box: _Box, order: list | None = None):
         self.box = box
+        self.order = order if order is not None else []
         self.urls: list[str] = []
         self.url = f"https://www.coto.com.ar/ingresar?cookie={_COOKIE}&password={_SECRET}"
 
     async def goto(self, url, **_kwargs):
+        self.order.append("goto")
         self.urls.append(url)
 
     async def evaluate(self, _script, _url=None):
@@ -80,11 +82,33 @@ class FakePage:
 
 
 class FakeContext:
-    def __init__(self, page: FakePage):
+    def __init__(self, page: FakePage, order: list | None = None):
         self.page = page
+        self.order = order if order is not None else []
         self.closed = False
+        self.added: list[list] = []
+
+    async def cookies(self):
+        self.order.append("cookies")
+        return [
+            {
+                "name": "JSESSIONID",
+                "value": _COOKIE,
+                "domain": ".coto.com.ar",
+                "path": "/",
+                "expires": -1,
+                "httpOnly": True,
+                "secure": True,
+                "sameSite": "Lax",
+            }
+        ]
+
+    async def add_cookies(self, cookies):
+        self.order.append("add_cookies")
+        self.added.append(list(cookies))
 
     async def close(self):
+        self.order.append("close")
         self.closed = True
 
 
@@ -92,13 +116,14 @@ class FakeLaunch:
     def __init__(self, box: _Box):
         self.box = box
         self.profiles: list[str] = []
+        self.order: list[str] = []
         self.context: FakeContext | None = None
         self.page: FakePage | None = None
 
     async def __call__(self, profile: str):
         self.profiles.append(profile)
-        self.page = FakePage(self.box)
-        self.context = FakeContext(self.page)
+        self.page = FakePage(self.box, self.order)
+        self.context = FakeContext(self.page, self.order)
         return self.context, self.page
 
 
@@ -424,6 +449,81 @@ class AccountSessionTest(unittest.IsolatedAsyncioTestCase):
         for headers in (state["headers"], viewer["headers"]):
             names = [key.decode().lower() for key, _value in headers]
             self.assertNotIn("set-cookie", names)
+
+    async def test_close_logs_session_state_and_carried_count(self):
+        import io
+        from contextlib import redirect_stdout
+
+        from account_session import close_session, open_session
+
+        buf = io.StringIO()
+        with _profile_env():
+            await open_session(self.account, launch=self.launch)
+            with redirect_stdout(buf):
+                await close_session(self.account)
+        line = buf.getvalue()
+        self.assertIn(f"account-session close account={self.account}", line)
+        self.assertIn("session=in", line)
+        self.assertIn("carried=1", line)
+        self.assertNotIn(_COOKIE, line)
+        self.assertNotIn("JSESSIONID", line)
+
+    async def test_close_saves_before_context_close(self):
+        from unittest.mock import patch
+
+        import account_session
+        from account_session import close_session, open_session
+
+        order = []
+        real = account_session.save_session_cookies
+
+        async def wrapped(context, profile, now_ms):
+            order.append("save")
+            return await real(context, profile, now_ms)
+
+        with _profile_env():
+            await open_session(self.account, launch=self.launch)
+            orig = self.launch.context.close
+
+            async def wrapped_close():
+                order.append("close")
+                await orig()
+
+            self.launch.context.close = wrapped_close
+            with patch.object(account_session, "save_session_cookies", wrapped):
+                await close_session(self.account)
+        self.assertEqual(order, ["save", "close"])
+
+    async def test_open_restores_before_goto(self):
+        import time
+
+        from account_session import open_session
+        from coto_cookies import FILE
+        from coto_live import coto_profile_dir
+
+        now = int(time.time() * 1000)
+        cookie = {
+            "name": "JSESSIONID",
+            "value": _COOKIE,
+            "domain": ".coto.com.ar",
+            "path": "/",
+            "expires": -1,
+            "httpOnly": True,
+            "secure": True,
+            "sameSite": "Lax",
+        }
+        with _profile_env():
+            profile = coto_profile_dir(self.account, os.environ)
+            with open(os.path.join(profile, FILE), "w", encoding="utf-8") as handle:
+                json.dump({"saved_ms": now, "cookies": [cookie]}, handle)
+            await open_session(self.account, launch=self.launch)
+        self.assertLess(self.launch.order.index("add_cookies"), self.launch.order.index("goto"))
+        self.assertEqual(len(self.launch.context.added), 1)
+        restored = self.launch.context.added[0][0]
+        self.assertEqual(restored["name"], cookie["name"])
+        self.assertEqual(restored["domain"], cookie["domain"])
+        self.assertEqual(restored["path"], cookie["path"])
+        self.assertNotIn(_COOKIE, "\n".join(self.launch.order))
 
 
 if __name__ == "__main__":
