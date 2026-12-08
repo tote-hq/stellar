@@ -69,6 +69,8 @@ const copy = {
   },
 };
 
+ready();
+
 function text() { return copy[lang]; }
 
 function applyTheme(theme) {
@@ -80,7 +82,7 @@ function applyTheme(theme) {
 /** Tells the checkout dialog how tall the form is. The message is a number, never card fields. */
 let reportedHeight = 0;
 function reportFormHeight() {
-  if (part !== 'form' || !permitted || !parentOrigin) return;
+  if (part !== 'form' || !permitted || !parentOrigin || !form) return;
   const height = Math.ceil(form.getBoundingClientRect().height);
   if (!height || height === reportedHeight) return;
   reportedHeight = height;
@@ -88,6 +90,7 @@ function reportFormHeight() {
 }
 
 function fillSelects() {
+  if (!month || !year) return;
   const selectedMonth = month.value;
   const selectedYear = year.value;
   const t = text();
@@ -112,7 +115,7 @@ function applyCopy() {
   document.documentElement.lang = lang;
   if (part === 'form') document.title = lang === 'en' ? 'Card form' : 'Formulario de la tarjeta';
   // Screen mode does not ship the card form. The screen still connects.
-  if (!form || !apply) return;
+  if (!form || !apply || !pan || !holder || !month || !year || !cvv) return;
   document.getElementById('kinds').setAttribute('aria-label', t.kind);
   document.getElementById('lbl-debit').textContent = t.debit;
   document.getElementById('lbl-credit').textContent = t.credit;
@@ -130,17 +133,20 @@ function applyCopy() {
 
 function fieldError(input, id, message) {
   const slot = document.getElementById(id);
+  if (!input || !slot) return;
   input.setAttribute('aria-invalid', message ? 'true' : 'false');
   slot.textContent = message;
   slot.hidden = !message;
 }
 
 function setStatus(message, ok) {
+  if (!cardStatus) return;
   cardStatus.textContent = message;
   cardStatus.classList.toggle('ok', Boolean(ok));
 }
 
 function lockForm() {
+  if (!apply || !form) return;
   apply.setAttribute('aria-busy', 'false');
   apply.textContent = applied ? text().update : text().apply;
   form.querySelectorAll('input, select, button').forEach(el => { el.disabled = true; });
@@ -184,7 +190,8 @@ window.addEventListener('message', event => {
   if (form) form.dataset.jobId = jobId;
 });
 
-document.getElementById('reconnect').onclick = ready;
+const reconnect = document.getElementById('reconnect');
+if (reconnect) reconnect.onclick = ready;
 
 function sendText(value) {
   for (const character of value) {
@@ -195,24 +202,31 @@ function sendText(value) {
 
 const keyboard = document.getElementById('keyboard');
 function typeBox() {
+  if (!keyboard) return;
   const value = keyboard.value;
   keyboard.value = '';
   sendText(value);
 }
-document.getElementById('type-keys').onclick = typeBox;
-keyboard.addEventListener('keydown', event => {
+const typeKeys = document.getElementById('type-keys');
+if (typeKeys) typeKeys.onclick = typeBox;
+if (keyboard) keyboard.addEventListener('keydown', event => {
   if (event.key !== 'Enter') return;
   event.preventDefault();
   typeBox();
 });
-document.getElementById('tab').onclick = () => rfb?.sendKey(0xff09);
-document.getElementById('enter').onclick = () => rfb?.sendKey(0xff0d);
-document.getElementById('esc').onclick = () => rfb?.sendKey(0xff1b);
-document.getElementById('left').onclick = () => rfb?.sendKey(0xff51);
-document.getElementById('up').onclick = () => rfb?.sendKey(0xff52);
-document.getElementById('right').onclick = () => rfb?.sendKey(0xff53);
-document.getElementById('down').onclick = () => rfb?.sendKey(0xff54);
-document.getElementById('backspace').onclick = () => rfb?.sendKey(0xff08);
+for (const [id, code] of [
+  ['tab', 0xff09],
+  ['enter', 0xff0d],
+  ['esc', 0xff1b],
+  ['left', 0xff51],
+  ['up', 0xff52],
+  ['right', 0xff53],
+  ['down', 0xff54],
+  ['backspace', 0xff08],
+]) {
+  const button = document.getElementById(id);
+  if (button) button.onclick = () => rfb?.sendKey(code);
+}
 
 pan?.addEventListener('input', () => {
   const digits = pan.value.replace(/\D/g, '').slice(0, 19);
@@ -228,6 +242,7 @@ month?.addEventListener('change', () => fieldError(month, 'month-error', ''));
 year?.addEventListener('change', () => fieldError(year, 'year-error', ''));
 
 function localProblems() {
+  if (!pan || !holder || !month || !year || !cvv) return null;
   const t = text();
   const problems = [
     [pan, 'pan-error', pan.value.replace(/\D/g, '').length >= 13 && pan.value.replace(/\D/g, '').length <= 19 ? '' : t.panError],
@@ -245,6 +260,7 @@ function localProblems() {
 }
 
 apply?.addEventListener('click', async () => {
+  if (!form || !apply || !pan || !holder || !month || !year || !cvv) return;
   setStatus('', false);
   const first = localProblems();
   if (first) {
@@ -304,7 +320,7 @@ apply?.addEventListener('click', async () => {
 });
 
 applyCopy();
-if (part === 'form' && typeof ResizeObserver === 'function') {
+if (part === 'form' && form && typeof ResizeObserver === 'function') {
   let pending = 0;
   const observer = new ResizeObserver(() => {
     if (pending) return;
@@ -315,4 +331,3 @@ if (part === 'form' && typeof ResizeObserver === 'function') {
   });
   observer.observe(form);
 }
-ready();
