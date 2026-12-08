@@ -17,8 +17,12 @@ from pathlib import Path
 from urllib.parse import urljoin
 
 from coto_api import (
+    _api_raw,
+    _error_envelope,
     api_get,
+    api_session,
     branch_id_of,
+    is_logged_out,
     parse_branches,
     parse_delivery_options,
     selected_option,
@@ -427,8 +431,45 @@ class LiveCotoDriver:
             return False
 
     async def login(self) -> dict:
+        # A page that can answer the delivery read is verified through it.
+        # A double from before that read keeps the header check and the form.
+        if _page_speaks_api(self.page):
+            return await self._login_verified()
+        return await self._login_form()
+
+    async def _login_verified(self) -> dict:
+        """Ok only after the delivery read says the session is in.
+
+        The form is filled only when that read says out. After Ingresar the
+        same read is polled once a second, for up to 15 seconds.
+        """
+        await self.page.goto(_COTO_PREFIX, wait_until="domcontentloaded")
+        state = await api_session(self.page)
+        if state == "in":
+            return {"ok": True}
+        if state != "out":
+            return {"needs_human": True, "reason": "login_unverified"}
+        submitted = await self._submit_login_form()
+        if not submitted.get("submitted"):
+            return {"needs_human": True, "reason": "login_unverified"}
+        for _ in range(15):
+            await self.page.wait_for_timeout(1000)
+            if await api_session(self.page) == "in":
+                return {"ok": True}
+        return {"needs_human": True, "reason": "login_unverified"}
+
+    async def _login_form(self) -> dict:
         if await self._logged_in():
             return {"ok": True}
+        submitted = await self._submit_login_form()
+        if not submitted.get("submitted"):
+            return submitted
+        await self.page.wait_for_timeout(1500)
+        if await self._otp():
+            return {"needs_human": True}
+        return {"ok": True}
+
+    async def _submit_login_form(self) -> dict:
         await self.page.goto("https://www.coto.com.ar/ingresar", wait_until="domcontentloaded")
         user = self.page.get_by_label(re.compile(r"Documento|E-mail|Usuario", re.I))
         password = self.page.get_by_label(re.compile(r"Contraseña", re.I))
@@ -448,10 +489,7 @@ class LiveCotoDriver:
         if await button.count() == 0:
             return {"needs_human": True}
         await button.first.click()
-        await self.page.wait_for_timeout(1500)
-        if await self._otp():
-            return {"needs_human": True}
-        return {"ok": True}
+        return {"submitted": True}
 
     async def delivery(self, address: dict) -> dict:
         """Set home or pickup from Coto's delivery JSON, then check it stuck.
@@ -481,8 +519,12 @@ class LiveCotoDriver:
         overlays = await self._clear_delivery_overlays(order)
         if overlays.get("needs_human"):
             return overlays
-        raw = await api_get(self.page, "delivery_options")
-        if raw is None:
+        # The body before the error filter. A logged-out envelope is not
+        # an empty branch list, and it is not a missing API.
+        raw = await _api_raw(self.page, "delivery_options")
+        if is_logged_out(raw):
+            return {"needs_human": True, "reason": "coto_logged_out"}
+        if raw is None or _error_envelope(raw):
             return {"needs_human": True, "reason": "delivery_api_unavailable"}
         return {"options": parse_delivery_options(raw)}
 
@@ -1023,11 +1065,19 @@ async def run_live(job, *, user: str, password: str, token: str, origin: str) ->
                 close = browser.close
             try:
                 driver = LiveCotoDriver(page, user, password)
-                reused = await driver._logged_in()
                 # The account id is the path segment. The user, the password,
                 # the cookies and the directory listing are not logged.
+                # Once the page can answer the delivery read, the line is that
+                # answer, taken after the store opens. A double from before
+                # that read keeps the header word.
                 who = account or "unknown"
-                print(f"coto-pay session={'reused' if reused else 'fresh'} account={who}", flush=True)
+                if _page_speaks_api(page):
+                    await page.goto(_COTO_PREFIX, wait_until="domcontentloaded")
+                    session = await api_session(page)
+                else:
+                    reused = await driver._logged_in()
+                    session = "reused" if reused else "fresh"
+                print(f"coto-pay session={session} account={who}", flush=True)
                 return await run_coto_real(
                     job,
                     driver,
