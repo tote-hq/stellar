@@ -408,6 +408,8 @@ class LiveCotoDriver:
         self._legacy_seen = False
         self._added: set[str] = set()
         self._pending_line: str | None = None
+        # Ingresar clicks in this job. A second login while still out must not fill.
+        self._login_submits = 0
 
     def __repr__(self) -> str:
         return "LiveCotoDriver(<redacted>)"
@@ -431,6 +433,15 @@ class LiveCotoDriver:
             return False
 
     async def login(self) -> dict:
+        # One Ingresar click per job. A later call, while the session is still
+        # out, must not fill the form again.
+        if self._login_submits >= 1:
+            if _page_speaks_api(self.page):
+                still_out = await api_session(self.page) == "out"
+            else:
+                still_out = not await self._logged_in()
+            if still_out:
+                return {"needs_human": True, "reason": "login_unverified"}
         # A page that can answer the delivery read is verified through it.
         # A double from before that read keeps the header check and the form.
         if _page_speaks_api(self.page):
@@ -488,6 +499,7 @@ class LiveCotoDriver:
             pass
         if await button.count() == 0:
             return {"needs_human": True}
+        self._login_submits += 1
         await button.first.click()
         return {"submitted": True}
 
@@ -898,6 +910,10 @@ class LiveCotoDriver:
             if await self._shop_cleared():
                 return {"cleared": True}
             return {"waiting": True}
+        # No OTP and no captcha is not a solved login. Cleared only when the
+        # delivery read says the session is in. Unknown stays waiting.
+        if where == "login":
+            return {"cleared": True} if await api_session(self.page) == "in" else {"waiting": True}
         placed = await self._order_id()
         if placed:
             return {"placed": placed}
