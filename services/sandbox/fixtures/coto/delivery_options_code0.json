@@ -1,0 +1,21 @@
+{
+  "codigoError": "0",
+  "defaultShippingAddressId": "addr-pick-56",
+  "habilitadoPickUp": true,
+  "domicilios": [
+    {
+      "ID": "addr-home-1",
+      "DIRECCION_SELECCIONADA": false,
+      "DSCALLELARGA": "Avenida de Prueba",
+      "NUMERO": "100"
+    }
+  ],
+  "domiciliosPickUp": [
+    {
+      "ID": "addr-pick-56",
+      "DIRECCION_SELECCIONADA": true,
+      "IDSUCURSAL": 56,
+      "NICKNAME": "Sucursal HONDURAS (56)"
+    }
+  ]
+}

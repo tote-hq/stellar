@@ -40,9 +40,20 @@ _BRANCH_ID = re.compile(r"\((\d+)\)")
 _ERROR_KEYS = ("codigoError", "messageCode")
 
 
+def _code_zero(data: dict) -> bool:
+    """`codigoError` 0 is Coto's success code. It is not an error on its own."""
+    code = data.get("codigoError")
+    if code not in ("0", 0) or "messageCode" in data:
+        return False
+    error = data.get("error")
+    return not (isinstance(error, dict) and any(key in error for key in _ERROR_KEYS))
+
+
 def _error_envelope(data) -> bool:
     """True when Coto answered 200 with an error body."""
     if not isinstance(data, dict):
+        return False
+    if _code_zero(data):
         return False
     if any(key in data for key in _ERROR_KEYS):
         return True
@@ -54,6 +65,8 @@ def is_logged_out(data) -> bool:
     """True when the envelope's messageCode is USER_NOT_AUTHENTICATED."""
     if not isinstance(data, dict):
         return False
+    if data.get("messageCode") == "USER_NOT_AUTHENTICATED":
+        return True
     error = data.get("error")
     if not isinstance(error, dict):
         return False
@@ -87,22 +100,97 @@ async def api_get(page, name: str):
     return data
 
 
-async def api_session(page) -> str:
+# The session read keeps the HTTP status and whether the body parsed, so an
+# `unknown` can say why. GET only, like _READ. It never throws.
+_PROBE = (
+    "async (url) => {"
+    " try {"
+    "  const res = await fetch(url, {credentials: 'include'});"
+    "  let body = null; let json = false;"
+    "  try { body = await res.json(); json = true; } catch (e) { body = null; }"
+    "  return {status: res.status, ok: res.ok, json: json, body: body};"
+    " } catch (e) {"
+    "  return {status: 0, ok: false, json: false, body: null};"
+    " }"
+    "}"
+)
+
+_PROBE_KEYS = {"status", "ok", "json", "body"}
+_KEY_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,39}")
+_SHORT_CODE = re.compile(r"[A-Za-z0-9_]{1,12}")
+
+
+def _probe_result(raw) -> tuple[int, bool, object]:
+    """(status, json, body). A bare body is a 200 read from an older double."""
+    if isinstance(raw, dict) and set(raw.keys()) == _PROBE_KEYS:
+        status = raw.get("status")
+        status = status if type(status) is int else 0
+        return status, raw.get("json") is True, raw.get("body")
+    if raw is None:
+        return 0, False, None
+    return 200, True, raw
+
+
+def _short(value) -> str:
+    text = str(value) if isinstance(value, (str, int)) and not isinstance(value, bool) else ""
+    return text if _SHORT_CODE.fullmatch(text) else "-"
+
+
+def session_shape(status: int, json_ok: bool, body) -> str:
+    """One line for an `unknown` read: codes and key names, never a value."""
+    keys = "-"
+    codigo = "-"
+    message = "-"
+    if isinstance(body, dict):
+        names = sorted(k for k in body.keys() if isinstance(k, str) and _KEY_NAME.fullmatch(k))
+        keys = ",".join(names[:12]) or "-"
+        if "codigoError" in body:
+            codigo = _short(body.get("codigoError"))
+        error = body.get("error")
+        raw_message = body.get("messageCode")
+        if raw_message is None and isinstance(error, dict):
+            raw_message = error.get("messageCode")
+        if raw_message is not None:
+            message = _short(raw_message)
+    elif isinstance(body, list):
+        keys = "[list]"
+    return (
+        f"coto-session read=unknown status={status} json={1 if json_ok else 0}"
+        f" keys={keys} codigo={codigo} message={message}"
+    )
+
+
+def _has_delivery_lists(body: dict) -> bool:
+    return isinstance(body.get("domicilios"), list) or isinstance(body.get("domiciliosPickUp"), list)
+
+
+async def api_session(page, log=None) -> str:
     """`in`, `out`, or `unknown` from one getDireccionesEntrega read.
 
-    A raise or a non-dict is `unknown`. The logged-out envelope is `out`.
+    Logged-out envelope: `out`. A 200 JSON object with the delivery lists, or
+    with no error envelope (`codigoError` 0 is success): `in`. Anything else is
+    `unknown`, and leaves one line saying the status, whether the body parsed,
+    its key names and its short codes. No field value is ever written.
     """
     try:
-        data = await _api_raw(page, "delivery_options")
+        raw = await page.evaluate(_PROBE, _PATHS["delivery_options"])
     except Exception:
-        return "unknown"
-    if not isinstance(data, dict):
-        return "unknown"
-    if is_logged_out(data):
+        raw = None
+    status, json_ok, body = _probe_result(raw)
+    if isinstance(body, dict) and is_logged_out(body):
         return "out"
-    if _error_envelope(data):
-        return "unknown"
-    return "in"
+    if status == 200 and isinstance(body, dict):
+        if _has_delivery_lists(body) or not _error_envelope(body):
+            return "in"
+    line = session_shape(status, json_ok, body)
+    try:
+        if log is not None:
+            log(line)
+        else:
+            print(line, flush=True)
+    except Exception:
+        pass
+    return "unknown"
 
 
 def parse_delivery_options(data) -> dict:
