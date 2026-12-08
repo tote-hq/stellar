@@ -16,6 +16,8 @@ import secrets
 import time
 from typing import Awaitable, Callable
 
+import alerts
+
 POLL_S = 1.0
 # How often a running phase looks for an operator takeover, and how long a
 # cancelled phase is given to stop. The watch is what makes "Tomar control"
@@ -383,6 +385,18 @@ def _leave_challenge(job) -> None:
     job.pop("challenge", None)
 
 
+def _alert_outcome(result: dict) -> str:
+    """Closing notice for a wait that is already over. It does not decide the result."""
+    if result.get("cleared"):
+        return "resolved"
+    body = result.get("result")
+    if isinstance(body, dict) and body.get("payment") == "placed":
+        return "resolved"
+    if isinstance(body, dict) and body.get("code") == "needs_human_timeout":
+        return "timeout"
+    return "failed"
+
+
 async def _otp_field_ref(driver) -> str | None:
     page = getattr(driver, "page", None)
     if page is None:
@@ -529,6 +543,27 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
     page = getattr(driver, "page", None)
     job_id = str(job.get("job_id") or "")
     state = {"kind": kind}
+    # Takeover means an operator is already at the screen. Alerts are a side
+    # channel: a raise here must not change the wait, its timing, or its result.
+    alerting = kind != "takeover"
+    account_id = job.get("account_id")
+    order_id = job.get("order_id")
+    half_sent = False
+    last_sent = False
+
+    def _ping(build) -> None:
+        if not alerting:
+            return
+        try:
+            alerts.dispatch(build())
+        except Exception:
+            return
+
+    def _close(result: dict) -> dict:
+        if isinstance(result, dict):
+            _ping(lambda: alerts.closed_text(account_id, order_id, _alert_outcome(result)))
+        return result
+
     try:
         if page is not None and job_id:
             bind_job_page(job_id, page)
@@ -539,6 +574,7 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
             return _human_deadline(job, start)
 
         job["viewer_exp"] = deadline()
+        _ping(lambda: alerts.opened_text(account_id, kind, reason, order_id, deadline()))
         if reason in _STOP_REASONS:
             log(f"phase={where} code=needs_human reason={reason}")
         else:
@@ -547,13 +583,32 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
             job["viewer_exp"] = deadline()
             interval = BANK_PUSH_POLL_S if state["kind"] == "bank_push" else POLL_S
             await sleep(interval)
+            if alerting:
+                try:
+                    now = now_ms()
+                    due_half = (not half_sent) and now - start >= (deadline() - start) / 2
+                    due_last = (not last_sent) and deadline() - now <= 60_000
+                except Exception:
+                    due_half = False
+                    due_last = False
+                else:
+                    if due_half:
+                        half_sent = True
+                        _ping(lambda: alerts.reminder_text(
+                            account_id, kind, reason, order_id, deadline(), now,
+                        ))
+                    if due_last:
+                        last_sent = True
+                        _ping(lambda: alerts.reminder_text(
+                            account_id, kind, reason, order_id, deadline(), now,
+                        ))
             # Already human: drop a late takeover flag and leave the challenge.
             if job.pop("takeover_requested", False):
                 continue
             if job.pop("resume_requested", False):
                 resumed = await _apply_resume(job, driver, where, phases, state, now_ms)
                 if resumed is not None:
-                    return resumed
+                    return _close(resumed)
                 continue
             if state["kind"] == "card":
                 continue
@@ -561,13 +616,13 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
                 observed = await _watch_bank(driver)
                 if observed.get("placed"):
                     _leave_challenge(job)
-                    return _placed(str(observed["placed"]), phases)
+                    return _close(_placed(str(observed["placed"]), phases))
                 if observed.get("declined"):
                     _leave_challenge(job)
-                    return _fail("payment", "payment_declined", phases, "declined")
+                    return _close(_fail("payment", "payment_declined", phases, "declined"))
                 if observed.get("fail"):
                     _leave_challenge(job)
-                    return _fail(where, str(observed["fail"]), phases)
+                    return _close(_fail(where, str(observed["fail"]), phases))
                 if observed.get("left"):
                     new_kind = await _read_kind(driver)
                     if new_kind != "bank_push":
@@ -576,19 +631,19 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
             polled = await driver.poll(where)
             if polled.get("placed"):
                 _leave_challenge(job)
-                return _placed(str(polled["placed"]), phases)
+                return _close(_placed(str(polled["placed"]), phases))
             if polled.get("declined"):
                 _leave_challenge(job)
-                return _fail("payment", "payment_declined", phases, "declined")
+                return _close(_fail("payment", "payment_declined", phases, "declined"))
             if polled.get("fail"):
                 _leave_challenge(job)
-                return _fail(where, str(polled["fail"]), phases)
+                return _close(_fail(where, str(polled["fail"]), phases))
             if polled.get("cleared"):
                 _leave_challenge(job)
-                return {"cleared": True}
+                return _close({"cleared": True})
         log(f"phase={where} code=needs_human_timeout")
         _leave_challenge(job)
-        return _fail(where, "needs_human_timeout", phases)
+        return _close(_fail(where, "needs_human_timeout", phases))
     finally:
         _set_sealed(driver, False)
         if job_id:

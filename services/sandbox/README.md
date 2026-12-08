@@ -13,6 +13,23 @@ the escrow only when Día places the order.
 Design, job API, safety rules, limitations and Railway deploy:
 [`docs/sandbox.md`](../../docs/sandbox.md).
 
+## Operator alerts
+
+A Coto job that stops and waits for a person can notify the operators' Telegram
+group: once when the wait opens, again at the halfway point, again in the last
+minute, and once more when the wait ends. Nothing is sent unless both of the
+first two variables are set. A Telegram error does not change the job.
+
+- `TELEGRAM_BOT_TOKEN`: the bot token. Secret. It is never logged, printed, or
+  placed in an error.
+- `TELEGRAM_CHAT_ID`: the operators' group id, a negative integer. Not secret.
+- `ALERT_CONSOLE_URL`: optional. The "Abrir consola" button opens this URL.
+  When it is unset, the button opens `https://admin.changuito.me/console`.
+
+To learn the group id, add the bot to the group, send a message, and read
+`getUpdates` once. Use that chat id as `TELEGRAM_CHAT_ID`. Do not commit either
+value.
+
 ## Credit
 
 The harness (`agent.py`, `sandbox.py`) comes from
