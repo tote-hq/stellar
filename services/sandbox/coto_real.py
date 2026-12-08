@@ -65,6 +65,8 @@ _STOP_REASONS = {
     "caja_slot_missing",
     "caja_card_missing",
     "caja_step_timeout",
+    "login_unverified",
+    "coto_logged_out",
 }
 # Do not press Pay with less than this left before the escrow deadline (R7).
 PAY_MIN_REMAINING_S = 30 * 60
