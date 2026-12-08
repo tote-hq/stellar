@@ -178,3 +178,23 @@ class StopReasonTest(unittest.TestCase):
             ["phase=checkout code=needs_human reason=caja_step_timeout"],
         )
         self.assertEqual(seen["challenge"]["reason"], "caja_step_timeout")
+
+    def test_login_unverified_is_logged_and_stored(self):
+        driver = Scripted({"login": {"needs_human": True, "reason": "login_unverified"}})
+        logs = []
+        seen, _out = _run(driver, logs)
+        self.assertEqual(
+            _open_lines(logs),
+            ["phase=login code=needs_human reason=login_unverified"],
+        )
+        self.assertEqual(seen["challenge"]["reason"], "login_unverified")
+
+    def test_coto_logged_out_is_logged_and_stored(self):
+        driver = Scripted({"delivery": {"needs_human": True, "reason": "coto_logged_out"}})
+        logs = []
+        seen, _out = _run(driver, logs)
+        self.assertEqual(
+            _open_lines(logs),
+            ["phase=delivery code=needs_human reason=coto_logged_out"],
+        )
+        self.assertEqual(seen["challenge"]["reason"], "coto_logged_out")
