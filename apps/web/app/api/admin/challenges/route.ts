@@ -1,4 +1,4 @@
-import { adminStore } from '../../../../lib/admin/store.ts';
+import { isAdmin, requireAdmin } from '../../../../lib/admin/guard.ts';
 import {
   accountsPanel,
   capsPanel,
@@ -7,7 +7,8 @@ import {
   sortChallenges,
   type OperatorChallengeItem,
 } from '../../../../lib/admin/operator-console.ts';
-import { isAdmin, requireAdmin } from '../../../../lib/admin/guard.ts';
+import { RECONCILE_CAP_MS, reconcileBusy } from '../../../../lib/admin/operator-reconcile.ts';
+import { adminStore } from '../../../../lib/admin/store.ts';
 import { checkoutConfig, getConfig } from '../../../../lib/config.ts';
 import { fulfillmentFor, operatorAvailable } from '../../../../lib/checkout/mode.ts';
 import { manualAvailable } from '../../../../lib/checkout/manual-server.ts';
@@ -23,10 +24,35 @@ const PRIVATE = { 'cache-control': 'private, no-store' };
 /**
  * Open operator challenges for every busy account, plus the console panels.
  * The shopper does not have to be polling for a challenge to show up here.
+ * The load advances each busy order first, so an order that is already over
+ * frees the account. The advance is capped; a slow or failed one still
+ * returns the desk.
  */
+async function reconcileForDesk(): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let settled = false;
+  const work = reconcileBusy().then(
+    () => {
+      settled = true;
+    },
+    (err: unknown) => {
+      settled = true;
+      console.error('[admin/challenges] reconcile', err instanceof Error ? err.name : 'reconcile');
+    },
+  );
+  await new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, RECONCILE_CAP_MS);
+    void work.then(() => resolve());
+  });
+  if (timer) clearTimeout(timer);
+  if (!settled) console.error('[admin/challenges] reconcile', 'TimeoutError');
+}
+
 export async function GET(req: Request): Promise<Response> {
   const admin = await requireAdmin(req);
   if (!isAdmin(admin)) return admin;
+
+  await reconcileForDesk();
 
   const accounts = await listOperatorAccounts();
   const values = await getConfig();
