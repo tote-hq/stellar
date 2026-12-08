@@ -679,10 +679,26 @@ async def viewer_card(job_id: str, request: Request):
         raise HTTPException(502, 'card form unavailable') from None
 
 
+_CARD_FORM_BLOCK = re.compile(
+    r'<form id="card-form"[^>]*>.*?</form>\s*',
+    re.DOTALL,
+)
+
+
+def screen_without_card_form(body: str) -> str:
+    """Screen mode does not send the card form. Leftover selectors must not name it either."""
+    stripped, count = _CARD_FORM_BLOCK.subn('', body, count=1)
+    if count != 1:
+        return body
+    return stripped.replace('card-form', 'card-step')
+
+
 @app.get('/viewer/')
-async def viewer():
+async def viewer(part: str = ''):
     body = (Path(__file__).parent / 'viewer' / 'index.html').read_text()
     body = body.replace('__PARENTS__', json.dumps(parent_origins()).replace('<', '\\u003c'))
+    if part == 'screen':
+        body = screen_without_card_form(body)
     return HTMLResponse(body, headers={
         'Content-Security-Policy': "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; frame-ancestors " + ' '.join(parent_origins() or ["'none'"]),
         'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff'})
