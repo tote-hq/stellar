@@ -2,6 +2,7 @@ import RFB from '@novnc/novnc';
 
 const part = document.documentElement.dataset.part === 'form' || document.documentElement.dataset.part === 'screen'
   ? document.documentElement.dataset.part : '';
+const KEY = /^(?:[0-9a-f]{32}|acct-[a-z0-9]+(?:-[a-z0-9]+)*)$/;
 let rfb;
 let parentOrigin;
 let cardToken = '';
@@ -110,6 +111,8 @@ function applyCopy() {
   const t = text();
   document.documentElement.lang = lang;
   if (part === 'form') document.title = lang === 'en' ? 'Card form' : 'Formulario de la tarjeta';
+  // Screen mode does not ship the card form. The screen still connects.
+  if (!form || !apply) return;
   document.getElementById('kinds').setAttribute('aria-label', t.kind);
   document.getElementById('lbl-debit').textContent = t.debit;
   document.getElementById('lbl-credit').textContent = t.credit;
@@ -158,7 +161,7 @@ window.addEventListener('message', event => {
   }
   if (event.data?.type !== 'changuito-viewer-connect') return;
   const { jobId } = event.data;
-  if (!/^[0-9a-f]{32}$/.test(jobId)) return;
+  if (part === 'screen' ? !KEY.test(jobId) : !/^[0-9a-f]{32}$/.test(jobId)) return;
   const ticket = event.data.ticket || '';
   const ticketOk = /^[A-Za-z0-9_-]{40,64}$/.test(ticket);
   if (part !== 'form' && !ticketOk) return;
@@ -166,7 +169,7 @@ window.addEventListener('message', event => {
   lang = event.data.lang === 'en' ? 'en' : 'es';
   applyTheme(event.data.theme);
   applyCopy();
-  form.dataset.jobId = jobId;
+  if (form) form.dataset.jobId = jobId;
   if (!ticketOk) return;
   rfb?.disconnect();
   const url = new URL(`/viewer/${jobId}/socket`, location.origin);
@@ -178,7 +181,7 @@ window.addEventListener('message', event => {
   rfb.addEventListener('connect', () => { status.textContent = 'Conectado / Connected'; });
   rfb.addEventListener('disconnect', () => { status.textContent = 'Desconectado / Disconnected'; });
   rfb.addEventListener('securityfailure', () => { status.textContent = 'Acceso rechazado / Access denied'; });
-  form.dataset.jobId = jobId;
+  if (form) form.dataset.jobId = jobId;
 });
 
 document.getElementById('reconnect').onclick = ready;
@@ -211,18 +214,18 @@ document.getElementById('right').onclick = () => rfb?.sendKey(0xff53);
 document.getElementById('down').onclick = () => rfb?.sendKey(0xff54);
 document.getElementById('backspace').onclick = () => rfb?.sendKey(0xff08);
 
-pan.addEventListener('input', () => {
+pan?.addEventListener('input', () => {
   const digits = pan.value.replace(/\D/g, '').slice(0, 19);
   pan.value = digits.replace(/(\d{4})(?=\d)/g, '$1 ');
   fieldError(pan, 'pan-error', '');
 });
-cvv.addEventListener('input', () => {
+cvv?.addEventListener('input', () => {
   cvv.value = cvv.value.replace(/\D/g, '').slice(0, 4);
   fieldError(cvv, 'cvv-error', '');
 });
-holder.addEventListener('input', () => fieldError(holder, 'holder-error', ''));
-month.addEventListener('change', () => fieldError(month, 'month-error', ''));
-year.addEventListener('change', () => fieldError(year, 'year-error', ''));
+holder?.addEventListener('input', () => fieldError(holder, 'holder-error', ''));
+month?.addEventListener('change', () => fieldError(month, 'month-error', ''));
+year?.addEventListener('change', () => fieldError(year, 'year-error', ''));
 
 function localProblems() {
   const t = text();
@@ -241,7 +244,7 @@ function localProblems() {
   return first;
 }
 
-apply.addEventListener('click', async () => {
+apply?.addEventListener('click', async () => {
   setStatus('', false);
   const first = localProblems();
   if (first) {
