@@ -95,6 +95,43 @@ describe('admin gate', () => {
     }
   });
 
+  it('opens the account screen at /console/accounts/:id on the admin host', async () => {
+    const before = process.env.ADMIN_SESSION_SECRET;
+    process.env.ADMIN_SESSION_SECRET = 'test-only-admin-secret';
+    try {
+      const token = await signAdminCookie(
+        { exp: Date.now() + 60_000, csrf: 'c', jti: 'j' },
+        'test-only-admin-secret',
+      );
+      const headers = { get: (name: string) => (name === 'cookie' ? `chg_admin=${token}` : null) };
+      for (const method of ['GET', 'HEAD']) {
+        const page = await decideAdmin({
+          url: 'https://admin.changuito.me/console/accounts/coto-1',
+          method,
+          headers,
+        });
+        assert.equal(page?.status, 200, method);
+        assert.equal(page?.rewrite, '/admin-portal/console/accounts/coto-1', method);
+      }
+      const anon = await decideAdmin({
+        url: 'https://admin.changuito.me/console/accounts/coto-1',
+        method: 'GET',
+        headers: { get: () => null },
+      });
+      assert.equal(anon?.status, 401);
+      assert.match(anon?.body ?? '', /data-testid="admin-login"/);
+      const shopper = await decideAdmin({
+        url: 'https://app.changuito.me/console/accounts/coto-1',
+        method: 'GET',
+        headers,
+      });
+      assert.equal(shopper?.status, 404);
+    } finally {
+      if (before === undefined) delete process.env.ADMIN_SESSION_SECRET;
+      else process.env.ADMIN_SESSION_SECRET = before;
+    }
+  });
+
   it('links a desk note to its order and does not invent an id', () => {
     const src = readFileSync(new URL('../../app/admin-portal/page.tsx', import.meta.url), 'utf8');
     assert.match(src, /<a href=\{`\/orders\/\$\{note\.orderId\}`\}>/);

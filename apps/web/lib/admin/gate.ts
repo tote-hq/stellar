@@ -79,7 +79,12 @@ export async function decideAdmin(req: {
     return { status: 404, body: '', headers: { 'cache-control': 'private, no-store' }, handled: true };
   }
   if (kind === 'shopper') {
-    if (path.startsWith('/api/admin') || path === '/admin-portal' || path.startsWith('/admin-portal/')) {
+    if (
+      path.startsWith('/api/admin') ||
+      path === '/admin-portal' ||
+      path.startsWith('/admin-portal/') ||
+      /^\/console\/accounts\/[^/]+$/.test(path)
+    ) {
       return { status: 404, body: '', headers: { 'cache-control': 'private, no-store' }, handled: true };
     }
     return null;
@@ -106,19 +111,23 @@ export async function decideAdmin(req: {
   // `/orders` and `/orders/` are the desk: a note without an order id used to
   // link there, and an empty 404 is what Chrome showed the operator.
   const order = path.match(/^\/orders\/([^/]+)$/);
+  const account = path.match(/^\/console\/accounts\/([^/]+)$/);
   const desk = path === '/' || path === '/orders' || path === '/orders/';
   const usdc = path === '/usdc' || path === '/usdc/';
   const consolePage = path === '/console' || path === '/console/';
-  const document = (req.method === 'GET' || req.method === 'HEAD') && (desk || order || usdc || consolePage);
+  const document =
+    (req.method === 'GET' || req.method === 'HEAD') && (desk || order || usdc || consolePage || account);
   if (document) {
     if (!session) return login(url.searchParams.get('login') === 'failed');
-    const rewrite = consolePage
-      ? '/admin-portal/console'
-      : usdc
-        ? '/admin-portal/usdc'
-        : desk
-          ? '/admin-portal'
-          : `/admin-portal/orders/${order?.[1]}`;
+    const rewrite = account
+      ? `/admin-portal/console/accounts/${account[1]}`
+      : consolePage
+        ? '/admin-portal/console'
+        : usdc
+          ? '/admin-portal/usdc'
+          : desk
+            ? '/admin-portal'
+            : `/admin-portal/orders/${order?.[1]}`;
     return { status: 200, rewrite, handled: true };
   }
 
