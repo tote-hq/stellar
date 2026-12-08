@@ -2,11 +2,13 @@
 
 import asyncio
 import io
+import json
 import os
 import stat
 import tempfile
+import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -126,8 +128,9 @@ class _Pw:
 
 
 class _Chromium:
-    def __init__(self, gate):
+    def __init__(self, gate, context=None):
         self.gate = gate
+        self.context = context
         self.inside = 0
         self.max_inside = 0
         self.entries = 0
@@ -144,7 +147,9 @@ class _Chromium:
         return _Browser()
 
     async def launch_persistent_context(self, *_args, **_kwargs):
-        raise AssertionError("this test has no profile directory")
+        if self.context is None:
+            raise AssertionError("this test has no profile directory")
+        return self.context
 
 
 class _Browser:
@@ -247,6 +252,98 @@ class ProfileRunTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("PASS-SENTINEL", text)
         finally:
             self._restore()
+
+    async def test_prof_6_restore_runs_before_goto_and_save_runs_before_close(self):
+        events = []
+        context = _CookieContext(events)
+        chromium = _Chromium(
+            {"started": asyncio.Event(), "release": asyncio.Event()},
+            context=context,
+        )
+        self._playwright(chromium)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                wrapper = os.path.join(tmp, "browser.sh")
+                open(wrapper, "w").close()
+                profile = Path(tmp) / "coto-profiles" / "coto-1"
+                profile.mkdir(parents=True)
+                cookie_file = profile / "session-cookies.json"
+                cookie_file.write_text(json.dumps({
+                    "saved_ms": int(time.time() * 1000),
+                    "cookies": [{
+                        "name": "JSESSIONID",
+                        "value": "COOKIE-SENTINEL",
+                        "domain": ".coto.com.ar",
+                        "path": "/",
+                        "expires": -1,
+                    }],
+                }))
+                os.chmod(cookie_file, 0o600)
+                job = {"job_id": "job-carry", "account_id": "coto-1", "items": [], "delivery": {}}
+                env = {
+                    "MANUAL_CHROMIUM_WRAPPER": wrapper,
+                    "DISPLAY": ":99",
+                    "SANDBOX_DATA_DIR": tmp,
+                }
+                out = io.StringIO()
+                err = io.StringIO()
+                with patch.dict(os.environ, env, clear=False):
+                    with patch("coto_live.run_coto_real", _done):
+                        with redirect_stdout(out), redirect_stderr(err):
+                            await run_live(
+                                job,
+                                user="USER-SENTINEL",
+                                password="PASS-SENTINEL",
+                                token="",
+                                origin="https://sandbox.example",
+                            )
+            text = out.getvalue() + err.getvalue()
+            self.assertLess(events.index("add_cookies"), events.index("goto"))
+            self.assertLess(events.index("cookies"), events.index("close"))
+            self.assertEqual(events.count("goto"), 1)
+            self.assertRegex(text, r"coto-pay session=\S+ account=coto-1 restored=1")
+            self.assertNotIn("COOKIE-SENTINEL", text)
+            self.assertNotIn("USER-SENTINEL", text)
+            self.assertNotIn("PASS-SENTINEL", text)
+        finally:
+            self._restore()
+
+
+class _CookiePage:
+    """A page that can answer the delivery read, so the job opens the store."""
+
+    def __init__(self, events):
+        self.events = events
+
+    async def goto(self, url, wait_until=None):
+        self.events.append("goto")
+
+    async def evaluate(self, _script, _url):
+        return None
+
+
+class _CookieContext:
+    """Records restore (`add_cookies`), save (`cookies`) and `close`."""
+
+    def __init__(self, events):
+        self.events = events
+        self.pages = [_CookiePage(events)]
+
+    async def add_cookies(self, _cookies):
+        self.events.append("add_cookies")
+
+    async def cookies(self):
+        self.events.append("cookies")
+        return [{
+            "name": "JSESSIONID",
+            "value": "COOKIE-SENTINEL",
+            "domain": ".coto.com.ar",
+            "path": "/",
+            "expires": -1,
+        }]
+
+    async def close(self):
+        self.events.append("close")
 
 
 async def _done(*_args, **_kwargs):
