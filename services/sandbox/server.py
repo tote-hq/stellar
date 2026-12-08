@@ -266,6 +266,43 @@ async def accounts() -> dict:
     return {"ids": reported_account_ids()}
 
 
+@app.post("/accounts/{account_id}/session", dependencies=[Depends(auth)])
+async def open_account_session(account_id: str) -> dict:
+    """Open that account's screen. 409 when the profile lock is already held."""
+    from account_session import InvalidAccount, ScreenUnavailable, SessionHeld, open_session
+
+    try:
+        return await open_session(account_id)
+    except InvalidAccount:
+        raise HTTPException(422, "invalid account") from None
+    except SessionHeld:
+        raise HTTPException(409, "account busy") from None
+    except ScreenUnavailable:
+        raise HTTPException(503, "screen unavailable") from None
+
+
+@app.get("/accounts/{account_id}/session", dependencies=[Depends(auth)])
+async def read_account_session(account_id: str) -> dict:
+    """`open`, `session`, and `since`. Nothing else."""
+    from account_session import InvalidAccount, session_state
+
+    try:
+        return await session_state(account_id)
+    except InvalidAccount:
+        raise HTTPException(422, "invalid account") from None
+
+
+@app.delete("/accounts/{account_id}/session", dependencies=[Depends(auth)])
+async def close_account_session(account_id: str) -> dict:
+    """Close the screen and release the profile lock."""
+    from account_session import InvalidAccount, close_session
+
+    try:
+        return await close_session(account_id)
+    except InvalidAccount:
+        raise HTTPException(422, "invalid account") from None
+
+
 @app.get("/health")
 async def health() -> dict:
     return {"ok": True, "busy": busy, "queued": queue.qsize(),
@@ -478,6 +515,11 @@ async def job_viewer(job_id: str, admin: str | None = None) -> dict:
     if admin is not None and _ADMIN_STAMP.fullmatch(admin) is None:
         raise HTTPException(422, "invalid admin")
     job = jobs.get(job_id)
+    if job is None:
+        # An account screen reuses this ticket route. The key is acct-<id>.
+        from account_session import screen_for_key
+
+        job = screen_for_key(job_id)
     if not screen_open(job):
         raise HTTPException(404, "viewer closed")
     now = int(time.time() * 1000)
@@ -601,7 +643,11 @@ async def cancel_order(order_id: str, body: CancelOrder):
 
 @app.websocket('/viewer/{job_id}/socket')
 async def viewer_socket(ws: WebSocket, job_id: str):
-    await sessions.relay(ws, job_id, jobs.get(job_id))
+    from account_session import screen_for_key
+
+    # The account screen is a coto_real dict in the needs_human phase, so the
+    # same relay opens RfbInputGate for the operator.
+    await sessions.relay(ws, job_id, screen_for_key(job_id) or jobs.get(job_id))
 
 
 @app.post('/viewer/{job_id}/card')

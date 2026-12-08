@@ -491,6 +491,34 @@ describe('operator console', () => {
     assert.equal(text.includes('viewer'), false);
   });
 
+  it('attaches each busy account job phase so the queue chip names it', async () => {
+    const loginOrder = 'f6'.repeat(32);
+    const payOrder = 'a7'.repeat(32);
+    const humanOrder = 'b8'.repeat(32);
+    await seedBusy('coto-login', loginOrder, job('job-login', { phase: 'login' }));
+    await seedBusy('coto-pay', payOrder, job('job-pay', { phase: 'payment' }));
+    await seedBusy('coto-human', humanOrder, job('job-human', {
+      phase: 'needs_human',
+      challenge: { id: 'ch-phase', kind: 'otp', audience: 'operator', expires_at: 100, label: 'Código' },
+    }));
+    const res = await getChallenges(authed('/api/admin/challenges'));
+    assert.equal(res.status, 200);
+    const body = await res.json() as {
+      accounts: { id: string; phase?: string; status: 'free' | 'busy' | 'paused' | 'off'; currentOrder: string | null; chain: 'dia' | 'coto'; lockedAt: number | null; pausedReason: string | null }[];
+      challenges: { accountId: string; kind: string }[];
+    };
+    const phaseOf = (id: string) => body.accounts.find((row) => row.id === id)?.phase;
+    assert.equal(phaseOf('coto-login'), 'login');
+    assert.equal(phaseOf('coto-pay'), 'payment');
+    assert.equal(phaseOf('coto-human'), 'needs_human');
+    const { orderRows } = await import('../admin/operator-desk.ts');
+    const rows = orderRows(body.accounts, body.challenges, []);
+    const chip = (orderId: string) => rows.find((row) => row.orderId === orderId)?.chip;
+    assert.equal(chip(loginOrder), 'Comprando · login');
+    assert.equal(chip(payOrder), 'Pagando');
+    assert.equal(chip(humanOrder), 'Esperando al operador');
+  });
+
   it('opens the console document on the admin host', async () => {
     const { decideAdmin } = await import('../admin/gate.ts');
     const { signAdminCookie } = await import('../admin/cookie.ts');

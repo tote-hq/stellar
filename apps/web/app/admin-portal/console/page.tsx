@@ -4,7 +4,21 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { AdminHeader } from '../AdminHeader.tsx';
 import styles from '../admin.module.css';
-import { consoleChainState, nextWaitDraft, panelState } from '../../../lib/admin/loading.ts';
+import {
+  accountScreenButton,
+  accountScreenRefusal,
+  accountSessionBadge,
+  accountSessionSnap,
+  type AccountSessionSnap,
+} from '../../../lib/admin/account-screen.ts';
+import { applyViewerEvent, consoleChainState, nextWaitDraft, panelState, type ViewerPhase } from '../../../lib/admin/loading.ts';
+import {
+  VIEWER_BLANK_NOTE,
+  viewerConnectMessage,
+  viewerFrameReady,
+  viewerLoadNote,
+  viewerReadyFromFrame,
+} from '../../../lib/admin/viewer-connect.ts';
 import {
   accountDetail,
   accountName,
@@ -80,6 +94,193 @@ function pesos(centavos: number): string {
   return new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(centavos / 100);
 }
 
+function viewerFailure(reason: string | undefined): string {
+  if (reason === 'closed') return 'La pantalla ya no está abierta.';
+  return 'La pantalla no respondió. Probá de nuevo.';
+}
+
+function AccountScreenControl(props: {
+  account: AccountView;
+  snap: AccountSessionSnap | undefined;
+  pending: boolean;
+  csrf: string;
+  error: string;
+  onToggle: (id: string, open: boolean) => void;
+}) {
+  const open = props.snap?.open === true;
+  const button = accountScreenButton(props.account.status, open);
+  const held = props.account.status === 'busy' ? accountScreenRefusal(409) : null;
+  const note = props.error || held;
+  const [src, setSrc] = useState('');
+  const [viewer, setViewer] = useState<ViewerPhase>('idle');
+  const [screenNote, setScreenNote] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const frame = useRef<HTMLIFrameElement>(null);
+  const pendingTicket = useRef<{ url: string; jobId: string; ticket: string } | null>(null);
+  const srcSetAt = useRef<number | null>(null);
+  const readyAt = useRef<number | null>(null);
+  const srcRef = useRef('');
+  const opening = useRef(false);
+  const live = useRef(open);
+  const request = useRef(0);
+  srcRef.current = src;
+  live.current = open;
+
+  useEffect(() => {
+    function onMessage(event: MessageEvent) {
+      const waiting = pendingTicket.current;
+      const viewerUrl = waiting?.url || srcRef.current;
+      if (!viewerUrl) return;
+      if (!viewerReadyFromFrame(event, frame.current?.contentWindow ?? null, viewerUrl)) return;
+      if (viewerFrameReady(waiting != null) === 'reopen') {
+        request.current += 1;
+        opening.current = false;
+        pendingTicket.current = null;
+        srcRef.current = '';
+        setSrc('');
+        setAttempt((current) => current + 1);
+        return;
+      }
+      if (!waiting) return;
+      readyAt.current = Date.now();
+      setViewer((phase) => applyViewerEvent(phase, 'ready'));
+      const { origin, message } = viewerConnectMessage(waiting.url, waiting.jobId, waiting.ticket);
+      frame.current?.contentWindow?.postMessage(message, origin);
+      pendingTicket.current = null;
+    }
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+
+  useEffect(() => {
+    if (!src) return;
+    const handle = window.setTimeout(() => {
+      const blank = viewerLoadNote(readyAt.current, srcSetAt.current, Date.now());
+      if (blank) {
+        setScreenNote(blank);
+        setViewer((phase) => applyViewerEvent(phase, 'note'));
+      }
+    }, 6_000);
+    return () => window.clearTimeout(handle);
+  }, [src]);
+
+  useEffect(() => {
+    if (!open) {
+      request.current += 1;
+      opening.current = false;
+      pendingTicket.current = null;
+      srcSetAt.current = null;
+      readyAt.current = null;
+      srcRef.current = '';
+      setSrc('');
+      setScreenNote(null);
+      setViewer('idle');
+      return;
+    }
+    if (!props.csrf || srcRef.current || opening.current) return;
+    const mine = request.current + 1;
+    request.current = mine;
+    opening.current = true;
+    setScreenNote(null);
+    setViewer((phase) => applyViewerEvent(phase, 'open'));
+    void fetch(`/api/admin/accounts/${encodeURIComponent(props.account.id)}/viewer`, {
+      cache: 'no-store',
+      headers: { 'x-csrf-token': props.csrf },
+      signal: AbortSignal.timeout(8_000),
+    })
+      .then(async (res) => {
+        if (!res.ok) return { url: null, reason: 'unreachable' };
+        return (await res.json()) as { url?: string | null; ticket?: string; jobId?: string; reason?: string };
+      })
+      .then((body) => {
+        if (mine !== request.current || !live.current) return;
+        opening.current = false;
+        if (!body.url || !body.ticket || !body.jobId) {
+          pendingTicket.current = null;
+          setScreenNote(viewerFailure(body.reason));
+          setViewer((phase) => applyViewerEvent(phase, 'note'));
+          return;
+        }
+        pendingTicket.current = { url: body.url, jobId: body.jobId, ticket: body.ticket };
+        srcSetAt.current = Date.now();
+        readyAt.current = null;
+        srcRef.current = body.url;
+        setSrc(body.url);
+      })
+      .catch(() => {
+        if (mine !== request.current || !live.current) return;
+        opening.current = false;
+        setScreenNote(viewerFailure('unreachable'));
+        setViewer((phase) => applyViewerEvent(phase, 'note'));
+      });
+  }, [open, props.account.id, props.csrf, attempt]);
+
+  function reconnect() {
+    request.current += 1;
+    opening.current = false;
+    pendingTicket.current = null;
+    srcSetAt.current = null;
+    readyAt.current = null;
+    srcRef.current = '';
+    setSrc('');
+    setScreenNote(null);
+    setViewer('idle');
+    setAttempt((current) => current + 1);
+  }
+
+  return (
+    <>
+      <p className={styles.detail} data-testid="admin-account-session">
+        {accountSessionBadge(props.snap?.session ?? 'unknown')}
+      </p>
+      <button
+        type="button"
+        className="btn"
+        data-testid="admin-account-screen"
+        style={{ marginTop: 8 }}
+        disabled={button.disabled || props.pending || props.csrf.length === 0}
+        onClick={() => props.onToggle(props.account.id, open)}
+      >
+        {button.label}
+      </button>
+      {note ? (
+        <p role={props.error ? 'alert' : 'status'} className={styles.detail}>
+          {note}
+        </p>
+      ) : null}
+      {viewer === 'opening' ? (
+        <p role="status" data-testid="admin-viewer-loading" className={styles.loadingLine}>
+          <span className={styles.spinner} aria-hidden="true" />
+          Abriendo la pantalla…
+        </p>
+      ) : null}
+      {viewer === 'failed' && screenNote === VIEWER_BLANK_NOTE ? (
+        <p role="status" data-testid="admin-viewer-failed" className={styles.loadingLine}>
+          {screenNote}{' '}
+          <button type="button" className="btn" onClick={reconnect}>
+            Reconectar
+          </button>
+        </p>
+      ) : screenNote ? (
+        <p role="status" data-testid="admin-viewer-status">
+          {screenNote}
+        </p>
+      ) : null}
+      {src ? (
+        <iframe
+          ref={frame}
+          src={src}
+          title={`Pantalla de ${accountName(props.account.id)}`}
+          data-testid="admin-coto-viewer"
+          referrerPolicy="origin"
+          sandbox="allow-scripts allow-same-origin"
+          style={{ width: '100%', height: 'min(70dvh, 760px)', minHeight: 380, border: '1px solid #64748b', marginTop: 8 }}
+        />
+      ) : null}
+    </>
+  );
+}
+
 export default function OperatorConsole() {
   const [csrf, setCsrf] = useState('');
   const [body, setBody] = useState<ConsoleBody>({});
@@ -91,6 +292,9 @@ export default function OperatorConsole() {
   const [waitMinutes, setWaitMinutes] = useState('');
   const waitSeen = useRef('');
   const [now, setNow] = useState(() => Date.now());
+  const [sessions, setSessions] = useState<Record<string, AccountSessionSnap>>({});
+  const [screenError, setScreenError] = useState<Record<string, string>>({});
+  const [screenPending, setScreenPending] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     let stop = false;
@@ -113,6 +317,34 @@ export default function OperatorConsole() {
       const seen = waitSeen.current;
       setWaitMinutes((current) => nextWaitDraft(current, seen, minutes));
       waitSeen.current = minutes;
+      const ids = (next.accounts ?? []).map((account) => account.id);
+      const rows = await Promise.all(
+        ids.map(async (id) => {
+          try {
+            const sessionRes = await fetch(`/api/admin/accounts/${encodeURIComponent(id)}/session`, {
+              cache: 'no-store',
+            });
+            if (!sessionRes.ok) return null;
+            const snap = accountSessionSnap(await sessionRes.json());
+            return snap ? ([id, snap] as const) : null;
+          } catch {
+            return null;
+          }
+        }),
+      );
+      if (stop) return;
+      setSessions((current) => {
+        const merged = { ...current };
+        let changed = false;
+        for (const row of rows) {
+          if (!row) continue;
+          const prev = current[row[0]];
+          if (prev && prev.open === row[1].open && prev.session === row[1].session && prev.since === row[1].since) continue;
+          merged[row[0]] = row[1];
+          changed = true;
+        }
+        return changed ? merged : current;
+      });
     };
     void pull();
     const timer = setInterval(() => void pull(), 3000);
@@ -177,6 +409,31 @@ export default function OperatorConsole() {
     if (!res.ok) setError('No pudimos guardar el modo.');
   }
 
+  async function toggleScreen(accountId: string, open: boolean) {
+    setScreenError((current) => ({ ...current, [accountId]: '' }));
+    setScreenPending((current) => ({ ...current, [accountId]: true }));
+    try {
+      const res = await fetch(`/api/admin/accounts/${encodeURIComponent(accountId)}/session`, {
+        method: open ? 'DELETE' : 'POST',
+        headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
+      });
+      if (res.status === 409) {
+        setScreenError((current) => ({ ...current, [accountId]: accountScreenRefusal(409) ?? '' }));
+        return;
+      }
+      if (!res.ok) {
+        setScreenError((current) => ({ ...current, [accountId]: 'No se pudo usar la pantalla.' }));
+        return;
+      }
+      const snap = accountSessionSnap(await res.json());
+      if (snap) setSessions((current) => ({ ...current, [accountId]: snap }));
+    } catch {
+      setScreenError((current) => ({ ...current, [accountId]: 'No se pudo usar la pantalla.' }));
+    } finally {
+      setScreenPending((current) => ({ ...current, [accountId]: false }));
+    }
+  }
+
   async function saveWait(event: FormEvent) {
     event.preventDefault();
     setError(null);
@@ -229,6 +486,14 @@ export default function OperatorConsole() {
                   </span>
                 </div>
                 <p className={styles.detail}>{accountDetail(account, now)}</p>
+                <AccountScreenControl
+                  account={account}
+                  snap={sessions[account.id]}
+                  pending={screenPending[account.id] === true}
+                  csrf={csrf}
+                  error={screenError[account.id] ?? ''}
+                  onToggle={(id, open) => void toggleScreen(id, open)}
+                />
               </article>
             ))}
           </div>
