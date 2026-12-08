@@ -26,6 +26,12 @@ class RfbInputGate:
         self.allow_input = allow_input
         self._buf = bytearray()
         self._handshake_left = _HANDSHAKE
+        # counts: forwarded messages by RFB type. dropped: input discarded
+        # while allow_input is false. handshake_bytes is the prefix that
+        # always passes. None of these stores a key code or a coordinate.
+        self.counts: dict[int, int] = {}
+        self.dropped: dict[int, int] = {}
+        self.handshake_bytes = 0
 
     def feed(self, chunk: bytes) -> bytes:
         """Take one chunk of any size and return the bytes to write upstream."""
@@ -38,6 +44,7 @@ class RfbInputGate:
                 out.extend(self._buf[:take])
                 del self._buf[:take]
                 self._handshake_left -= take
+                self.handshake_bytes += take
             if self._handshake_left:
                 return bytes(out)
         while True:
@@ -46,8 +53,11 @@ class RfbInputGate:
                 break
             # Read on this message, so a flip applies to the next one only
             # once the previous message has already been framed.
-            if message[0] in _INPUT and not self.allow_input:
+            kind = message[0]
+            if kind in _INPUT and not self.allow_input:
+                self.dropped[kind] = self.dropped.get(kind, 0) + 1
                 continue
+            self.counts[kind] = self.counts.get(kind, 0) + 1
             out.extend(message)
         return bytes(out)
 
