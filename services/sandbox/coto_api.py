@@ -1,7 +1,8 @@
 """Read-only Coto JSON helpers.
 
 `api_get` may call three GET endpoints, through the page's own session.
-Anything else is refused. The parsers turn those payloads into the fields
+Anything else is refused. An error envelope is not data: `api_get` returns
+`None` for it. The parsers turn the remaining payloads into the fields
 delivery needs. They never log the values: addresses are personal data.
 """
 
@@ -34,6 +35,30 @@ _PATHS = {
 
 _BRANCH_ID = re.compile(r"\((\d+)\)")
 
+# A 200 body that carries one of these is an error envelope, not a payload.
+# `messageCode` is read on the body and on a nested `error` object.
+_ERROR_KEYS = ("codigoError", "messageCode")
+
+
+def _error_envelope(data) -> bool:
+    """True when Coto answered 200 with an error body."""
+    if not isinstance(data, dict):
+        return False
+    if any(key in data for key in _ERROR_KEYS):
+        return True
+    error = data.get("error")
+    return isinstance(error, dict) and any(key in error for key in _ERROR_KEYS)
+
+
+def is_logged_out(data) -> bool:
+    """True when the envelope's messageCode is USER_NOT_AUTHENTICATED."""
+    if not isinstance(data, dict):
+        return False
+    error = data.get("error")
+    if not isinstance(error, dict):
+        return False
+    return error.get("messageCode") == "USER_NOT_AUTHENTICATED"
+
 
 def _empty_options():
     return {"home": [], "pickup": []}
@@ -43,16 +68,41 @@ def _selected(value) -> bool:
     return value is True
 
 
-async def api_get(page, name: str):
-    """GET one allowed Coto read. `None` on any error or a non-200."""
+async def _api_raw(page, name: str):
+    """GET one allowed Coto read. The body comes back before the error filter."""
     url = _PATHS.get(name)
     if url is None:
         raise ValueError(name)
     try:
-        data = await page.evaluate(_READ, url)
+        return await page.evaluate(_READ, url)
     except Exception:
         return None
+
+
+async def api_get(page, name: str):
+    """GET one allowed Coto read. `None` on any error, a non-200, or an error envelope."""
+    data = await _api_raw(page, name)
+    if _error_envelope(data):
+        return None
     return data
+
+
+async def api_session(page) -> str:
+    """`in`, `out`, or `unknown` from one getDireccionesEntrega read.
+
+    A raise or a non-dict is `unknown`. The logged-out envelope is `out`.
+    """
+    try:
+        data = await _api_raw(page, "delivery_options")
+    except Exception:
+        return "unknown"
+    if not isinstance(data, dict):
+        return "unknown"
+    if is_logged_out(data):
+        return "out"
+    if _error_envelope(data):
+        return "unknown"
+    return "in"
 
 
 def parse_delivery_options(data) -> dict:

@@ -5,8 +5,11 @@ import unittest
 from pathlib import Path
 
 from coto_api import (
+    _api_raw,
     api_get,
+    api_session,
     branch_id_of,
+    is_logged_out,
     parse_branches,
     parse_cart,
     parse_delivery_options,
@@ -144,6 +147,39 @@ class ParseCartTest(unittest.TestCase):
         cart = parse_cart(_load("cart_empty.json"))
         self.assertEqual(cart["count"], 0)
         self.assertEqual(cart["lines"], [])
+
+
+class LoggedOutTest(unittest.TestCase):
+    def test_is_logged_out_on_the_envelope_and_not_on_cart_or_branches(self):
+        self.assertTrue(is_logged_out(_load("logged_out.json")))
+        self.assertFalse(is_logged_out(_load("cart.json")))
+        self.assertFalse(is_logged_out(_load("pickup_branches.json")))
+
+
+class LoggedOutReadTest(unittest.IsolatedAsyncioTestCase):
+    async def test_api_get_returns_none_for_the_envelope(self):
+        page = FakePage(_load("logged_out.json"))
+        self.assertIsNone(await api_get(page, "pickup_branches"))
+
+    async def test_api_raw_returns_the_envelope_unchanged(self):
+        payload = _load("logged_out.json")
+        page = FakePage(payload)
+        self.assertEqual(await _api_raw(page, "pickup_branches"), payload)
+
+    async def test_api_session_returns_in_out_or_unknown(self):
+        signed_in = FakePage({"domicilios": [], "domiciliosPickUp": []})
+        self.assertEqual(await api_session(signed_in), "in")
+        self.assertEqual(len(signed_in.calls), 1)
+        self.assertEqual(signed_in.calls[0][1], _ALLOWED["delivery_options"])
+
+        signed_out = FakePage(_load("logged_out.json"))
+        self.assertEqual(await api_session(signed_out), "out")
+
+        raised = FakePage(error=RuntimeError("down"))
+        self.assertEqual(await api_session(raised), "unknown")
+
+        self.assertEqual(await api_session(FakePage(None)), "unknown")
+        self.assertEqual(await api_session(FakePage(["nope"])), "unknown")
 
 
 class BranchIdTest(unittest.TestCase):

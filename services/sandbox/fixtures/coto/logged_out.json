@@ -1,0 +1,8 @@
+{
+  "codigoError": "2",
+  "error": {
+    "localizedMessage": "Debe estar logueado",
+    "messageCode": "USER_NOT_AUTHENTICATED"
+  },
+  "mensajeError": "Debe estar logueado para acceder a este recurso"
+}
