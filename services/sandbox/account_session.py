@@ -5,6 +5,9 @@ already holds, or a screen already open, is refused. The browser is the
 persistent profile a job would use, opened at `/ingresar`, with the operator
 driving. The viewer key is `acct-<id>`.
 
+Session cookies are put back on the context before `/ingresar` and written
+into the profile on close. The close line carries the count, never a cookie.
+
 Nothing here logs a cookie, a credential, an address, or a page URL.
 """
 
@@ -15,6 +18,7 @@ import os
 import time
 
 from coto_api import api_session
+from coto_cookies import restore_session_cookies, save_session_cookies
 from coto_live import _ACCOUNT_ID, _account_lock, _chromium_env, coto_profile_dir
 
 # Twenty minutes without a connected viewer. The relay refreshes `viewer_seen`
@@ -133,8 +137,13 @@ async def open_session(account_id: str, *, launch=None, sleep=None, now_ms=None)
         if not profile:
             raise ScreenUnavailable()
         opener = launch or _launch
+        clock = now_ms or _now_ms
         try:
             context, page = await opener(profile)
+            # The opener is replaceable. `/ingresar` is the next call, so the
+            # cookies have to be on this context before goto, not only inside
+            # `_launch`. `_launch` restores as well, on the raw browser context.
+            await restore_session_cookies(context, profile, clock())
             await page.goto(_INGRESAR, wait_until="domcontentloaded")
         except ScreenUnavailable:
             raise
@@ -144,7 +153,6 @@ async def open_session(account_id: str, *, launch=None, sleep=None, now_ms=None)
                 flush=True,
             )
             raise ScreenUnavailable() from None
-        clock = now_ms or _now_ms
         since = clock()
         generation = _next_generation()
         # needs_human is operator control: the viewer gate forwards input.
@@ -163,6 +171,7 @@ async def open_session(account_id: str, *, launch=None, sleep=None, now_ms=None)
             "generation": generation,
             "screen": screen,
             "lock": lock,
+            "profile": profile,
         }
         _SESSIONS[text] = record
         record["idle"] = asyncio.create_task(
@@ -212,7 +221,20 @@ async def close_session(account_id: str) -> dict:
     if idle is not None and idle is not asyncio.current_task():
         idle.cancel()
         await asyncio.gather(idle, return_exceptions=True)
+    session = "unknown"
+    page = record.get("page")
+    if page is not None:
+        try:
+            session = await api_session(page)
+        except Exception:
+            session = "unknown"
+    if session not in ("in", "out", "unknown"):
+        session = "unknown"
+    carried = 0
     context = record.get("context")
+    profile = record.get("profile")
+    if context is not None and isinstance(profile, str) and profile:
+        carried = await save_session_cookies(context, profile, _now_ms())
     if context is not None:
         try:
             await context.close()
@@ -222,7 +244,10 @@ async def close_session(account_id: str) -> dict:
                 flush=True,
             )
     _release(text, record.get("lock"))
-    print(f"account-session close account={text}", flush=True)
+    print(
+        f"account-session close account={text} session={session} carried={carried}",
+        flush=True,
+    )
     return _closed()
 
 
@@ -243,6 +268,7 @@ async def _launch(profile: str):
             headless=False,
             env=_chromium_env(binary),
         )
+        await restore_session_cookies(context, profile, _now_ms())
         page = context.pages[0] if context.pages else await context.new_page()
     except Exception:
         if context is not None:
@@ -259,5 +285,11 @@ async def _launch(profile: str):
                 await context.close()
             finally:
                 await playwright.stop()
+
+        async def cookies(self):
+            return await context.cookies()
+
+        async def add_cookies(self, cookies):
+            await context.add_cookies(cookies)
 
     return _Hold(), page
