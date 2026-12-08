@@ -651,3 +651,85 @@ export async function readCotoViewerOutcome(
   }
   return { viewer: { url: body.url, ticket: body.ticket, jobId: body.job_id } };
 }
+
+/** What the admin account-session route is allowed to show. Never a cookie, a credential, or a URL. */
+export interface AccountSessionView {
+  open: boolean;
+  session: 'in' | 'out' | 'unknown';
+  since: number | null;
+}
+
+export type AccountSessionResult =
+  | { ok: true; view: AccountSessionView }
+  | { ok: false; status: number };
+
+const ACCOUNT_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/**
+ * The worker's session body can carry more than the three fields the console
+ * shows. Anything else is dropped, and a session value that is not in, out,
+ * or unknown becomes unknown, so a cookie or a URL cannot ride out on this object.
+ */
+function accountSessionView(body: unknown): AccountSessionView | null {
+  if (!body || typeof body !== 'object') return null;
+  const row = body as Record<string, unknown>;
+  if (typeof row.open !== 'boolean') return null;
+  const session = row.session === 'in' || row.session === 'out' ? row.session : 'unknown';
+  const since = typeof row.since === 'number' && Number.isFinite(row.since) ? row.since : null;
+  return { open: row.open, session, since };
+}
+
+async function accountSessionCall(
+  accountId: string,
+  method: 'GET' | 'POST' | 'DELETE',
+  env: NodeJS.ProcessEnv,
+): Promise<AccountSessionResult> {
+  if (!ACCOUNT_ID.test(accountId)) return { ok: false, status: 422 };
+  if (!env.SANDBOX_URL) return { ok: false, status: 503 };
+  const { base, headers } = remote(env);
+  let res: Response;
+  try {
+    res = await fetch(`${base}/accounts/${encodeURIComponent(accountId)}/session`, {
+      method,
+      headers,
+      cache: 'no-store',
+    });
+  } catch {
+    return { ok: false, status: 503 };
+  }
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    return { ok: false, status: res.status };
+  }
+  try {
+    const view = accountSessionView(await res.json());
+    if (!view) return { ok: false, status: 502 };
+    return { ok: true, view };
+  } catch {
+    return { ok: false, status: 502 };
+  }
+}
+
+/** Opens that account's persistent Coto profile. 409 when the profile lock is already held. */
+export function openAccountSession(
+  accountId: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<AccountSessionResult> {
+  return accountSessionCall(accountId, 'POST', env);
+}
+
+/** `{open, session, since}` from the worker. Nothing else. */
+export function readAccountSession(
+  accountId: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<AccountSessionResult> {
+  return accountSessionCall(accountId, 'GET', env);
+}
+
+/** Closes the profile browser and releases the worker's lock. */
+export function closeAccountSession(
+  accountId: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<AccountSessionResult> {
+  return accountSessionCall(accountId, 'DELETE', env);
+}
