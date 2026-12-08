@@ -173,3 +173,50 @@ def dispatch(text) -> None:
     except RuntimeError:
         return
     loop.create_task(send(cfg, text))
+
+
+# A resume that only reopens the same wait must not tell the group "resuelto".
+# The resolved notice waits this long; a reopen for the same key cancels it.
+RESOLVED_DELAY_S = 60
+_PENDING_RESOLVED: dict[str, object] = {}
+
+
+def _key(value) -> str:
+    return _clean(value)
+
+
+def defer_resolved(key, text, delay_s=None) -> None:
+    """Send `text` after `delay_s` (default RESOLVED_DELAY_S) unless `reopened(key)` runs first. Never raises."""
+    try:
+        if delay_s is None:
+            delay_s = RESOLVED_DELAY_S
+        name = _key(key)
+        reopened(name)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            dispatch(text)
+            return
+
+        def fire() -> None:
+            _PENDING_RESOLVED.pop(name, None)
+            try:
+                dispatch(text)
+            except Exception:
+                return
+
+        _PENDING_RESOLVED[name] = loop.call_later(delay_s, fire)
+    except Exception:
+        return
+
+
+def reopened(key) -> bool:
+    """Cancel a pending resolved notice for `key`. True when one was pending."""
+    try:
+        handle = _PENDING_RESOLVED.pop(_key(key), None)
+        if handle is None:
+            return False
+        handle.cancel()
+        return True
+    except Exception:
+        return False

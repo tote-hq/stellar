@@ -559,10 +559,32 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
         except Exception:
             return
 
+    alert_key = order_id or job.get("job_id")
+
     def _close(result: dict) -> dict:
-        if isinstance(result, dict):
-            _ping(lambda: alerts.closed_text(account_id, order_id, _alert_outcome(result)))
+        if not alerting or not isinstance(result, dict):
+            return result
+        try:
+            outcome = _alert_outcome(result)
+            text = alerts.closed_text(account_id, order_id, outcome)
+            if outcome == "resolved":
+                # Sent later, and dropped if this same wait reopens first.
+                alerts.defer_resolved(alert_key, text)
+            else:
+                alerts.reopened(alert_key)
+                alerts.dispatch(text)
+        except Exception:
+            pass
         return result
+
+    # A wait that reopens within the resolved delay is the same wait: no
+    # second opened notice, and the pending "resuelto" is dropped.
+    continuing = False
+    if alerting:
+        try:
+            continuing = alerts.reopened(alert_key) is True
+        except Exception:
+            continuing = False
 
     try:
         if page is not None and job_id:
@@ -574,7 +596,8 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
             return _human_deadline(job, start)
 
         job["viewer_exp"] = deadline()
-        _ping(lambda: alerts.opened_text(account_id, kind, reason, order_id, deadline()))
+        if not continuing:
+            _ping(lambda: alerts.opened_text(account_id, kind, reason, order_id, deadline()))
         if reason in _STOP_REASONS:
             log(f"phase={where} code=needs_human reason={reason}")
         else:
