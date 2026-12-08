@@ -1,0 +1,430 @@
+"""Account screen: the profile lock, the session read, and the viewer ticket."""
+
+import asyncio
+import json
+import os
+import tempfile
+import unittest
+from contextlib import contextmanager
+from urllib.parse import parse_qs, urlsplit
+
+HANDSHAKE = b"RFB 003.008\n" + bytes([1, 1])
+_STREET = "STREET-SENTINEL"
+_COOKIE = "COOKIE-SENTINEL"
+_SECRET = "PASS-SENTINEL"
+
+
+def _pointer() -> bytes:
+    return bytes([5, 1]) + (15).to_bytes(2, "big") + (25).to_bytes(2, "big")
+
+
+def _deps() -> bool:
+    try:
+        import fastapi  # noqa: F401
+        import server  # noqa: F401
+    except ModuleNotFoundError:
+        return False
+    return True
+
+
+class FakeClock:
+    """Sleep and a millisecond clock the idle task can run against."""
+
+    def __init__(self) -> None:
+        self.now_s = 0.0
+        self._waiters: list[tuple[float, asyncio.Future]] = []
+
+    def now_ms(self) -> int:
+        return int(self.now_s * 1000)
+
+    async def sleep(self, seconds: float) -> None:
+        if seconds <= 0:
+            return
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._waiters.append((self.now_s + float(seconds), fut))
+        await fut
+
+    def advance(self, seconds: float) -> None:
+        self.now_s += seconds
+        still = []
+        for deadline, fut in self._waiters:
+            if fut.done():
+                continue
+            if deadline <= self.now_s:
+                fut.set_result(None)
+            else:
+                still.append((deadline, fut))
+        self._waiters = still
+
+
+class _Box:
+    def __init__(self, value):
+        self.value = value
+
+
+class FakePage:
+    def __init__(self, box: _Box):
+        self.box = box
+        self.urls: list[str] = []
+        self.url = f"https://www.coto.com.ar/ingresar?cookie={_COOKIE}&password={_SECRET}"
+
+    async def goto(self, url, **_kwargs):
+        self.urls.append(url)
+
+    async def evaluate(self, _script, _url=None):
+        await asyncio.sleep(0)
+        value = self.box.value
+        if isinstance(value, BaseException):
+            raise value
+        return value
+
+
+class FakeContext:
+    def __init__(self, page: FakePage):
+        self.page = page
+        self.closed = False
+
+    async def close(self):
+        self.closed = True
+
+
+class FakeLaunch:
+    def __init__(self, box: _Box):
+        self.box = box
+        self.profiles: list[str] = []
+        self.context: FakeContext | None = None
+        self.page: FakePage | None = None
+
+    async def __call__(self, profile: str):
+        self.profiles.append(profile)
+        self.page = FakePage(self.box)
+        self.context = FakeContext(self.page)
+        return self.context, self.page
+
+
+def _in_payload() -> dict:
+    return {"domicilios": [{"DSCALLELARGA": _STREET}]}
+
+
+def _out_payload() -> dict:
+    return {"error": {"messageCode": "USER_NOT_AUTHENTICATED"}}
+
+
+@contextmanager
+def _profile_env():
+    with tempfile.TemporaryDirectory() as tmp:
+        previous = os.environ.get("SANDBOX_DATA_DIR")
+        os.environ["SANDBOX_DATA_DIR"] = tmp
+        try:
+            yield tmp
+        finally:
+            if previous is None:
+                os.environ.pop("SANDBOX_DATA_DIR", None)
+            else:
+                os.environ["SANDBOX_DATA_DIR"] = previous
+
+
+async def _pump(clock: FakeClock, seconds: float) -> None:
+    from account_session import _POLL_S
+
+    left = float(seconds)
+    while left > 0:
+        step = min(_POLL_S, left)
+        clock.advance(step)
+        left -= step
+        for _ in range(6):
+            await asyncio.sleep(0)
+
+
+async def _settle() -> None:
+    for _ in range(8):
+        await asyncio.sleep(0)
+
+
+def _blob(*parts) -> str:
+    return "\n".join(parts).lower()
+
+
+async def _call(app, method, path, *, headers=None):
+    raw = [(key.lower().encode(), value.encode()) for key, value in (headers or {}).items()]
+    sent = {"body": b"", "headers": []}
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            sent["status"] = message["status"]
+            sent["headers"] = message.get("headers") or []
+        elif message["type"] == "http.response.body":
+            sent["body"] += message.get("body") or b""
+
+    scope = {
+        "type": "http",
+        "asgi": {"spec_version": "2.3", "version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "headers": raw,
+        "client": ("127.0.0.1", 50000),
+        "server": ("sandbox", 80),
+    }
+    await app(scope, receive, send)
+    return sent
+
+
+@unittest.skipUnless(_deps(), "sandbox dependencies are not installed; uv run python -m unittest")
+class AccountSessionTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        import server
+
+        self.server = server
+        self._token = server.TOKEN
+        server.TOKEN = "account-session-test-token"
+        self.account = "t4-coto-1"
+        self.box = _Box(_in_payload())
+        self.launch = FakeLaunch(self.box)
+
+    async def asyncTearDown(self):
+        from account_session import _SESSIONS, close_session
+        from coto_live import _account_lock
+
+        for account_id in list(_SESSIONS):
+            await close_session(account_id)
+        lock = _account_lock(self.account)
+        if lock.locked():
+            lock.release()
+        self.server.TOKEN = self._token
+
+    def _headers(self, token=True):
+        if not token:
+            return {}
+        return {"authorization": f"Bearer {self.server.TOKEN}"}
+
+    async def test_open_takes_the_lock_and_a_second_open_is_409(self):
+        import time
+
+        from account_session import SessionHeld, open_session
+        from coto_live import _account_lock
+
+        with _profile_env():
+            first = await open_session(self.account, launch=self.launch)
+            self.assertEqual(first["open"], True)
+            self.assertEqual(self.launch.page.urls, ["https://www.coto.com.ar/ingresar"])
+            self.assertTrue(_account_lock(self.account).locked())
+            started = time.monotonic()
+            with self.assertRaises(SessionHeld):
+                await open_session(self.account, launch=self.launch)
+            self.assertLess(time.monotonic() - started, 0.2)
+        self.assertEqual(len(self.launch.profiles), 1)
+        denied = await asyncio.wait_for(
+            _call(
+                self.server.app,
+                "POST",
+                f"/accounts/{self.account}/session",
+                headers=self._headers(),
+            ),
+            1,
+        )
+        self.assertEqual(denied["status"], 409)
+        self.assertEqual(json.loads(denied["body"]), {"detail": "account busy"})
+        self.assertEqual(len(self.launch.profiles), 1)
+
+    async def test_open_while_a_job_holds_the_lock_is_409(self):
+        from unittest.mock import patch
+
+        from coto_live import _account_lock
+
+        lock = _account_lock(self.account)
+        await lock.acquire()
+        try:
+            with patch("account_session._launch", self.launch):
+                denied = await asyncio.wait_for(
+                    _call(
+                        self.server.app,
+                        "POST",
+                        f"/accounts/{self.account}/session",
+                        headers=self._headers(),
+                    ),
+                    1,
+                )
+            self.assertEqual(denied["status"], 409)
+            self.assertEqual(self.launch.profiles, [])
+            self.assertTrue(lock.locked())
+        finally:
+            lock.release()
+
+    async def test_state_reports_in_out_or_unknown(self):
+        from account_session import session_state
+
+        with _profile_env():
+            opened = await self._open_inside()
+            self.assertEqual(opened, {"open": True, "session": "in", "since": opened["since"]})
+            self.assertIsInstance(opened["since"], int)
+            self.assertNotIn(_STREET, json.dumps(opened))
+
+            self.box.value = _out_payload()
+            self.assertEqual((await session_state(self.account))["session"], "out")
+
+            self.box.value = None
+            self.assertEqual((await session_state(self.account))["session"], "unknown")
+
+            self.box.value = RuntimeError(_COOKIE)
+            unknown = await session_state(self.account)
+            self.assertEqual(unknown["session"], "unknown")
+            self.assertNotIn(_COOKIE, json.dumps(unknown))
+
+    async def _open_inside(self):
+        from account_session import open_session
+
+        return await open_session(self.account, launch=self.launch)
+
+    async def test_close_releases_the_lock(self):
+        from account_session import close_session, open_session
+        from coto_live import _account_lock
+
+        entered = asyncio.Event()
+
+        async def job():
+            async with _account_lock(self.account):
+                entered.set()
+
+        with _profile_env():
+            await open_session(self.account, launch=self.launch)
+            waiter = asyncio.create_task(job())
+            await asyncio.sleep(0.05)
+            self.assertFalse(entered.is_set())
+            closed = await close_session(self.account)
+            await asyncio.wait_for(entered.wait(), 1)
+            await waiter
+        self.assertEqual(closed, {"open": False, "session": "unknown", "since": None})
+        self.assertFalse(_account_lock(self.account).locked())
+        self.assertTrue(self.launch.context.closed)
+
+    async def test_idle_close_after_20_min(self):
+        from account_session import IDLE_MS, close_session, open_session, session_state
+        from coto_live import _account_lock
+
+        clock = FakeClock()
+        with _profile_env():
+            await open_session(
+                self.account,
+                launch=self.launch,
+                sleep=clock.sleep,
+                now_ms=clock.now_ms,
+            )
+            await _pump(clock, (IDLE_MS / 1000) - 60)
+            still = await session_state(self.account)
+            self.assertTrue(still["open"])
+            # A connected viewer (`viewer_seen`) is input. It postpones the close.
+            from account_session import screen_for_key, session_key
+
+            screen_for_key(session_key(self.account))["viewer_seen"] = clock.now_ms()
+            await _pump(clock, (IDLE_MS / 1000) - 60)
+            self.assertTrue((await session_state(self.account))["open"])
+            await _pump(clock, 60)
+            await _settle()
+            closed = await session_state(self.account)
+        self.assertEqual(closed["open"], False)
+        self.assertFalse(_account_lock(self.account).locked())
+        self.assertTrue(self.launch.context.closed)
+        # close_session is idempotent once the timer has released the lock.
+        self.assertEqual(
+            await close_session(self.account),
+            {"open": False, "session": "unknown", "since": None},
+        )
+
+    async def test_routes_need_auth(self):
+        paths = [
+            ("POST", f"/accounts/{self.account}/session"),
+            ("GET", f"/accounts/{self.account}/session"),
+            ("DELETE", f"/accounts/{self.account}/session"),
+            ("GET", f"/jobs/acct-{self.account}/viewer"),
+        ]
+        for method, path in paths:
+            missing = await _call(self.server.app, method, path, headers={})
+            self.assertEqual(missing["status"], 401, path)
+            wrong = await _call(
+                self.server.app,
+                method,
+                path,
+                headers={"authorization": "Bearer wrong-token"},
+            )
+            self.assertEqual(wrong["status"], 401, path)
+
+    async def test_responses_carry_no_cookie_credential_or_extra_query(self):
+        import io
+        from contextlib import redirect_stdout
+
+        from account_session import open_session
+        from coto_control import control_state
+        from coto_real import screen_url
+        from manual import _LiveInput
+        from rfb_gate import RfbInputGate
+
+        origin = "https://sandbox.example"
+        previous = os.environ.get("SANDBOX_PUBLIC_URL")
+        os.environ["SANDBOX_PUBLIC_URL"] = origin
+        buf = io.StringIO()
+        try:
+            with _profile_env():
+                with redirect_stdout(buf):
+                    await open_session(self.account, launch=self.launch)
+                    state = await _call(
+                        self.server.app,
+                        "GET",
+                        f"/accounts/{self.account}/session",
+                        headers=self._headers(),
+                    )
+                    viewer = await _call(
+                        self.server.app,
+                        "GET",
+                        f"/jobs/acct-{self.account}/viewer",
+                        headers=self._headers(),
+                    )
+                    job = await _call(
+                        self.server.app,
+                        "GET",
+                        f"/jobs/acct-{self.account}",
+                        headers=self._headers(),
+                    )
+        finally:
+            if previous is None:
+                os.environ.pop("SANDBOX_PUBLIC_URL", None)
+            else:
+                os.environ["SANDBOX_PUBLIC_URL"] = previous
+
+        self.assertEqual(state["status"], 200)
+        body = json.loads(state["body"])
+        self.assertEqual(set(body), {"open", "session", "since"})
+        self.assertEqual(body["session"], "in")
+        self.assertEqual(viewer["status"], 200)
+        shown = json.loads(viewer["body"])
+        self.assertEqual(set(shown), {"url", "ticket", "job_id"})
+        self.assertEqual(shown["job_id"], f"acct-{self.account}")
+        self.assertEqual(shown["url"], screen_url(shown["job_id"], origin))
+        query = parse_qs(urlsplit(shown["url"]).query)
+        self.assertEqual(set(query), {"job", "part"})
+        self.assertNotIn(shown["ticket"], shown["url"])
+        self.assertNotIn("?", json.dumps({k: v for k, v in shown.items() if k != "url"}))
+        # The screen is operator control, so the same gate forwards a pointer.
+        from account_session import screen_for_key
+
+        screen = screen_for_key(f"acct-{self.account}")
+        self.assertEqual(control_state(screen), "human")
+        gate = RfbInputGate(allow_input=bool(_LiveInput(screen)))
+        forwarded = gate.feed(HANDSHAKE + _pointer())
+        self.assertIn(_pointer(), forwarded)
+        leaked = _blob(state["body"].decode(), viewer["body"].decode(), job["body"].decode(), buf.getvalue())
+        for secret in (_STREET.lower(), _COOKIE.lower(), _SECRET.lower(), "set-cookie", "credential"):
+            self.assertNotIn(secret, leaked)
+        for headers in (state["headers"], viewer["headers"]):
+            names = [key.decode().lower() for key, _value in headers]
+            self.assertNotIn("set-cookie", names)
+
+
+if __name__ == "__main__":
+    unittest.main()
