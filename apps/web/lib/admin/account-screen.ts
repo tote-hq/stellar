@@ -1,7 +1,7 @@
 /**
  * Copy for one account card on the operator console.
- * The copy functions are pure. The viewer ticket is a server action:
- * the session route does not return a URL.
+ * Pure, so the client page can import it. The viewer ticket is not here:
+ * the console fetches it from the account viewer route.
  */
 
 export type AccountScreenStatus = 'free' | 'busy' | 'paused' | 'off';
@@ -43,37 +43,6 @@ export function accountSessionBadge(session: CotoSession): string {
 export function accountScreenRefusal(status: number): string | null {
   if (status === 409) return BUSY;
   return null;
-}
-
-export type AccountViewerBody =
-  | { url: string; ticket: string; jobId: string }
-  | { url: null; reason: 'closed' | 'unreachable' };
-
-const ACCOUNT_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-
-/**
- * Ticket for the account screen. The session route never carries a URL.
- * The sandbox viewer key is `acct-<id>`, the same ticket route a job uses.
- * The browser only receives this from an admin session, and nothing here is logged.
- */
-export async function loadAccountViewer(accountId: string, csrf: string): Promise<AccountViewerBody> {
-  'use server';
-  const id = accountId.trim().toLowerCase();
-  if (!ACCOUNT_ID.test(id)) return { url: null, reason: 'unreachable' };
-  const { cookies } = await import('next/headers');
-  const { csrfOk, isAdmin, requireAdmin } = await import('./guard.ts');
-  const { COTO_VIEWER_FETCH_MS, readCotoViewerOutcome } = await import('../checkout/sandbox.ts');
-  const jar = await cookies();
-  const cookie = jar.getAll().map((item) => `${item.name}=${item.value}`).join('; ');
-  const req = new Request('https://admin.changuito.me/api/admin/accounts/viewer', {
-    headers: { cookie, 'x-csrf-token': csrf },
-  });
-  const admin = await requireAdmin(req);
-  if (!isAdmin(admin) || !csrfOk(req, admin.payload)) return { url: null, reason: 'unreachable' };
-  const stamp = /^[0-9a-f]{12}$/.test(admin.hash.slice(0, 12)) ? admin.hash.slice(0, 12) : '';
-  const outcome = await readCotoViewerOutcome(`acct-${id}`, process.env, COTO_VIEWER_FETCH_MS, stamp);
-  if (!outcome.viewer) return { url: null, reason: outcome.reason };
-  return outcome.viewer;
 }
 
 /**

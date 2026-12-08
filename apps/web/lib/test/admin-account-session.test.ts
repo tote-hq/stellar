@@ -185,6 +185,54 @@ describe('admin account session', () => {
     __setAdminStoreForTests(null);
   });
 
+  it('restores an account_screen pause when GET reports the screen closed', async () => {
+    const cookie = await session('jti-account-idle');
+    seed({ id: 'coto-1', status: 'free' });
+    seed({ id: 'coto-2', status: 'paused', pausedReason: 'unknown_outcome' });
+    const { POST, GET } = await import('../../app/api/admin/accounts/[id]/session/route.ts');
+    const headers = { cookie, 'x-csrf-token': 'csrf-test' };
+
+    nextBody = { open: true, session: 'out', since: 10 };
+    const opened = await POST(new Request(routeOf('coto-1'), { method: 'POST', headers }), {
+      params: Promise.resolve({ id: 'coto-1' }),
+    });
+    assert.equal(opened.status, 200);
+    const held = await poolApi.readAccount('coto-1');
+    assert.equal(held?.status, 'paused');
+    assert.equal(held?.pausedReason?.startsWith('account_screen:'), true);
+
+    const stillOpen = await GET(new Request(routeOf('coto-1'), { headers: { cookie } }), {
+      params: Promise.resolve({ id: 'coto-1' }),
+    });
+    assert.equal(stillOpen.status, 200);
+    const whileOpen = await poolApi.readAccount('coto-1');
+    assert.equal(whileOpen?.status, 'paused');
+    assert.equal(whileOpen?.pausedReason?.startsWith('account_screen:'), true);
+
+    nextBody = { open: false, session: 'unknown', since: null, cookie: 'secret', url: 'https://sandbox.test/v?x=1' };
+    const polled = await GET(new Request(routeOf('coto-1'), { headers: { cookie } }), {
+      params: Promise.resolve({ id: 'coto-1' }),
+    });
+    assert.equal(polled.status, 200);
+    const text = await polled.text();
+    assert.deepEqual(JSON.parse(text), { open: false, session: 'unknown', since: null });
+    assert.equal(text.includes('cookie'), false);
+    assert.equal(text.includes('http'), false);
+    const restored = await poolApi.readAccount('coto-1');
+    assert.equal(restored?.status, 'free');
+    assert.equal(restored?.pausedReason, null);
+
+    const other = await GET(new Request(routeOf('coto-2'), { headers: { cookie } }), {
+      params: Promise.resolve({ id: 'coto-2' }),
+    });
+    assert.equal(other.status, 200);
+    const kept = await poolApi.readAccount('coto-2');
+    assert.equal(kept?.status, 'paused');
+    assert.equal(kept?.pausedReason, 'unknown_outcome');
+    const { __setAdminStoreForTests } = await import('../admin/store.ts');
+    __setAdminStoreForTests(null);
+  });
+
   it('GET returns open, session and since only', async () => {
     const cookie = await session('jti-account-read');
     seed({ id: 'coto-1', status: 'free' });

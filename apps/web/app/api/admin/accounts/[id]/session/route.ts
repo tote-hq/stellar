@@ -110,6 +110,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   try {
     const answered = fromSandbox(await readAccountSession(id));
     if (answered instanceof Response) return answered;
+    // The sandbox idle timer closes the screen without DELETE. The next
+    // console poll is this GET, so a closed screen frees the account here.
+    if (!answered.open) await restoreFromScreen(id);
     return json(answered);
   } catch (err) {
     console.error('[admin/account-session]', err instanceof Error ? err.name : 'read');

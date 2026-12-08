@@ -59,6 +59,7 @@ export async function GET(req: Request): Promise<Response> {
   const row = checkoutConfig(values);
   const manual = await manualAvailable().catch(() => false);
   const challenges: OperatorChallengeItem[] = [];
+  const phases = new Map<string, string>();
 
   for (const account of accounts) {
     if (account.status !== 'busy' || !account.currentOrder) continue;
@@ -71,6 +72,7 @@ export async function GET(req: Request): Promise<Response> {
       console.error('[admin/challenges]', err instanceof Error ? err.name : 'read');
       continue;
     }
+    if (typeof job.phase === 'string' && job.phase.length > 0) phases.set(account.id, job.phase);
     if (job.status !== 'running' || !job.challenge) continue;
     const item = publicOperatorChallenge({
       challenge: job.challenge,
@@ -90,7 +92,10 @@ export async function GET(req: Request): Promise<Response> {
   return Response.json(
     {
       challenges: sortChallenges(challenges),
-      accounts: accountsPanel(accounts),
+      accounts: accountsPanel(accounts).map((row) => {
+        const phase = phases.get(row.id);
+        return phase ? { ...row, phase } : row;
+      }),
       caps: capsPanel(accounts, row.caps),
       modes: {
         dia: fulfillmentFor('dia', { row, manualAvailable: manual, operatorAvailable }),

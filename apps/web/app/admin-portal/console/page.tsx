@@ -9,7 +9,6 @@ import {
   accountScreenRefusal,
   accountSessionBadge,
   accountSessionSnap,
-  loadAccountViewer,
   type AccountSessionSnap,
 } from '../../../lib/admin/account-screen.ts';
 import { applyViewerEvent, consoleChainState, nextWaitDraft, panelState, type ViewerPhase } from '../../../lib/admin/loading.ts';
@@ -184,11 +183,19 @@ function AccountScreenControl(props: {
     opening.current = true;
     setScreenNote(null);
     setViewer((phase) => applyViewerEvent(phase, 'open'));
-    void loadAccountViewer(props.account.id, props.csrf)
+    void fetch(`/api/admin/accounts/${encodeURIComponent(props.account.id)}/viewer`, {
+      cache: 'no-store',
+      headers: { 'x-csrf-token': props.csrf },
+      signal: AbortSignal.timeout(8_000),
+    })
+      .then(async (res) => {
+        if (!res.ok) return { url: null, reason: 'unreachable' };
+        return (await res.json()) as { url?: string | null; ticket?: string; jobId?: string; reason?: string };
+      })
       .then((body) => {
         if (mine !== request.current || !live.current) return;
         opening.current = false;
-        if (body.url === null) {
+        if (!body.url || !body.ticket || !body.jobId) {
           pendingTicket.current = null;
           setScreenNote(viewerFailure(body.reason));
           setViewer((phase) => applyViewerEvent(phase, 'note'));
