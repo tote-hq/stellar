@@ -7,6 +7,14 @@ framed, and `allow_input` is read for that message. Types 4, 5 and 6
 (keyboard, pointer, clipboard) are dropped whole while it is false, so a
 viewer can watch without driving the browser. An unknown type raises
 ValueError; the relay closes the socket.
+
+ClientCutText (type 6) carries a signed 32-bit length. x11vnc announces the
+Extended Clipboard pseudo-encoding, and noVNC answers with a caps message
+whose length is negative: the payload is abs(length) bytes, not a text
+string. Reading that field as unsigned waits for about 4 GB and holds every
+later key, pointer and framebuffer request in the buffer. A length whose
+absolute value is over 1 MiB raises ValueError so the relay closes instead
+of buffering without bound.
 """
 
 from __future__ import annotations
@@ -76,8 +84,14 @@ class RfbInputGate:
         elif kind == 6:
             if len(buf) < 8:
                 return None
-            (length,) = struct.unpack_from(">I", buf, 4)
-            need = 8 + length
+            # Signed: a negative length is an extended-clipboard payload.
+            (length,) = struct.unpack_from(">i", buf, 4)
+            size = abs(length)
+            if size > 1_048_576:
+                raise ValueError(
+                    f"RFB ClientCutText length {size} exceeds 1 MiB"
+                )
+            need = 8 + size
         else:
             raise ValueError(f"unknown RFB client message type {kind}")
         if len(buf) < need:
