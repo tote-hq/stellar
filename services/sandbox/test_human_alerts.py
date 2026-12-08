@@ -67,7 +67,14 @@ def _run(polls, *, force_kind=None, reason="login_unverified", dispatch=None, cl
     driver = _advance(clock, polls)
     job = _job()
     target = record if dispatch is None else dispatch
-    with patch("coto_real.alerts.dispatch", target):
+    # The resolved notice is deferred in production (test_alerts_reopen covers
+    # the delay). Here it is recorded at once so the close text stays checked.
+    def deferred(_key, text, delay_s=None):
+        target(text)
+
+    with patch("coto_real.alerts.dispatch", target), \
+            patch("coto_real.alerts.defer_resolved", deferred), \
+            patch("coto_real.alerts.reopened", lambda _key: False):
         out = asyncio.run(coto_real._human(
             job,
             driver,
