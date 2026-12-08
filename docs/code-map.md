@@ -58,9 +58,9 @@ Tests: `apps/web/lib/test/db-request-scope.test.ts`.
 
 ## Admin and operator console
 
-Pages: `apps/web/app/admin-portal`. Logic: `apps/web/lib/admin`, with `apps/web/lib/admin/gate.ts`, `apps/web/lib/admin/operator-console.ts`, `apps/web/lib/admin/loading.ts`, and `apps/web/lib/admin/control-view.ts`.
-HTTP: `apps/web/app/api/admin`. Operator resume: `apps/web/app/api/admin/orders/[id]/resume/route.ts`.
-Tests: `apps/web/lib/test/admin-gate.test.ts`, `apps/web/lib/test/admin-order-resume.test.ts`, `apps/web/lib/test/admin-checkout.test.ts`, `apps/web/lib/test/admin-loading.test.ts`, `apps/web/lib/test/admin-control-view.test.ts`, `apps/web/lib/test/operator-console.test.ts`, `e2e/operator-console.spec.ts`.
+Pages: `apps/web/app/admin-portal`. Logic: `apps/web/lib/admin`, with `apps/web/lib/admin/gate.ts`, `apps/web/lib/admin/operator-console.ts`, `apps/web/lib/admin/loading.ts`, `apps/web/lib/admin/control-view.ts`, and `apps/web/lib/admin/account-screen.ts`.
+HTTP: `apps/web/app/api/admin`. Operator resume: `apps/web/app/api/admin/orders/[id]/resume/route.ts`. Account screen: `apps/web/app/api/admin/accounts/[id]/session/route.ts`.
+Tests: `apps/web/lib/test/admin-gate.test.ts`, `apps/web/lib/test/admin-order-resume.test.ts`, `apps/web/lib/test/admin-checkout.test.ts`, `apps/web/lib/test/admin-loading.test.ts`, `apps/web/lib/test/admin-control-view.test.ts`, `apps/web/lib/test/operator-console.test.ts`, `apps/web/lib/test/account-screen.test.ts`, `e2e/operator-console.spec.ts`.
 
 ## Tests
 
