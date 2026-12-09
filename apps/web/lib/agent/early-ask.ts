@@ -84,6 +84,24 @@ export function canonicalCity(text: string): string {
   return text.trim().replace(/\s+/g, ' ');
 }
 
+const CITY_ALIAS = /(^|[^a-z])(ciudad autonoma de buenos aires|ciudad de buenos aires|capital federal|caba)(?![a-z])/;
+
+/**
+ * A known city named anywhere in a longer message: "CP 1425, CABA. ¿Cuánto
+ * sale el aceite?". Only the CABA aliases, as whole words, after folding
+ * accents, case and dots. Any other city still goes through the question,
+ * because free text is not a place name.
+ */
+export function cityInMessage(text: string): string | null {
+  const folded = text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\./g, '')
+    .replace(/\s+/g, ' ');
+  return CITY_ALIAS.test(folded) ? 'Ciudad de Buenos Aires' : null;
+}
+
 /** The whole trimmed reply, or null when it reads as a shopping list. */
 export function cityFromAnswer(text: string): string | null {
   const city = text.trim().replace(/\s+/g, ' ');
@@ -99,9 +117,10 @@ export function earlyCityAsk(args: {
   hasLocation: boolean;
   hasCity: boolean;
   knownPostal: boolean;
+  lang?: Lang;
 }): string | null {
   if (args.hasLocation || args.hasCity || !args.knownPostal) return null;
-  return CITY_ASK;
+  return args.lang === 'en' ? CITY_ASK_EN : CITY_ASK;
 }
 
 function messageText(content: unknown): string {
@@ -157,6 +176,12 @@ export function rememberCity(
   prior: readonly string[] = [],
 ): void {
   if (state.getCity?.()) return;
+  // A known city inside a longer message, with a postal code or a request.
+  const inline = cityInMessage(text);
+  if (inline) {
+    state.setCity?.(inline);
+    return;
+  }
   const city = cityFromAnswer(text);
   if (!city) return;
   if (

@@ -386,6 +386,7 @@ export async function runTurn(
     hasCity: Boolean(session.state.getCity()),
     knownPostal:
       Boolean(session.state.getPendingPostal()) || transcriptHasPostal(turn.messages, userText),
+    lang,
   });
   if (cityAsk) {
     session.state.markCityAsked();
