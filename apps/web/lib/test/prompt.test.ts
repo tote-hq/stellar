@@ -87,3 +87,44 @@ describe('no claimed action before a tool result', () => {
     });
   }
 });
+
+describe('each prompt rule is stated once', () => {
+  for (const lang of ['es', 'en'] as const) {
+    const prompt = changuitoPrompt(lang);
+    const count = (re: RegExp) => (prompt.match(re) ?? []).length;
+
+    it(`${lang}: the Armar Coto ask and the chainless Armar ask appear once`, () => {
+      assert.equal(count(/Armá el carrito de Coto/g), 1);
+      assert.equal(count(/Build the cart from what we discussed/g), 1);
+    });
+
+    it(`${lang}: the pick rule is written at most twice`, () => {
+      assert.ok(count(/pickDia or pickCoto/g) <= 2);
+    });
+
+    it(`${lang}: speaks of the shopper, not "she"`, () => {
+      assert.equal(/\bshe\b/i.test(prompt), false);
+    });
+
+    it(`${lang}: one sentence for Jumbo, Disco and Carrefour`, () => {
+      assert.match(prompt, /Do not suggest Jumbo, Disco or Carrefour\. If the shopper names one,\s+call set_location with it/);
+      assert.equal(/Do not offer Jumbo/.test(prompt), false);
+    });
+
+    it(`${lang}: render_products is not asked for while both chains are open`, () => {
+      assert.match(prompt, /While both chains are open, or whenever a\s+result has a \[search_compare: line, the server draws the card: do not call\s+it\./);
+    });
+
+    it(`${lang}: keeps the rules that guard money and the cart`, () => {
+      for (const re of [/never pick the cheaper one/, /replace_cart/, /render_missing/, /cart unknown/, /pay gate/, /talk only about Coto/]) {
+        assert.match(prompt, re);
+      }
+      assert.equal(count(/Lo siento, pero no puedo ayudarte con temas diferentes/g) + count(/Sorry, but I can't help you with topics other/g) >= 1, true);
+    });
+
+    it(`${lang}: is shorter than before the cleanup`, () => {
+      // 12267 (es) and 12347 (en) characters before tote-hq/changuito-tasks#255.
+      assert.ok(prompt.length < (lang === 'es' ? 12267 : 12347), String(prompt.length));
+    });
+  }
+});
