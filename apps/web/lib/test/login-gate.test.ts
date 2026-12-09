@@ -50,6 +50,19 @@ describe('login-gate', () => {
     assert.equal(blocked.reason, 'login_required');
   });
 
+  it('lets a guest go from a compare to a cart with the city question in the path', () => {
+    // request, postal code, city, "Quiero seguir en Coto.", Armar.
+    for (let used = 0; used < 5; used++) {
+      assert.equal(guestChatVerdict({ loggedIn: false, sessionCount: used }).allow, true, `post ${used + 1}`);
+    }
+    const sixth = guestChatVerdict({ loggedIn: false, sessionCount: 5 });
+    assert.equal(sixth.allow, false);
+    assert.equal(sixth.reason, 'login_required');
+    assert.equal(FREE_TURNS, 5);
+    assert.equal(FREE_TURNS_PER_IP % FREE_TURNS, 0);
+    assert.equal(FREE_TURNS_PER_HUMAN % FREE_TURNS, 0);
+  });
+
   it('still accepts the confirmed store switch after search, postal code and a choice', () => {
     // Those three POSTs leave sessionCount at 3. The confirm is the fourth,
     // and it has to reach the agent or the composer latches the login gate.
