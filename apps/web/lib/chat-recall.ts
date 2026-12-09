@@ -97,18 +97,84 @@ export function lastShown(blocks: RecallBlock[]): ShownProduct[] {
   return [...kept, ...gridItems.slice(0, SHOWN_CAP - kept.length)];
 }
 
+/** One shopper line and the reply that followed it. Context only: nothing in it is priced. */
+export interface RecallExchange {
+  user: string;
+  assistant: string;
+}
+
+const EXCHANGE_CAP = 8;
+const EXCHANGE_CHARS = 300;
+
+function clean(text: unknown): string {
+  return typeof text === 'string'
+    ? text.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, EXCHANGE_CHARS)
+    : '';
+}
+
+/** The first exchange plus the newest ones, so a long chat keeps how it started. */
+function capExchanges(list: RecallExchange[]): RecallExchange[] {
+  return list.length > EXCHANGE_CAP ? [list[0], ...list.slice(-(EXCHANGE_CAP - 1))] : list;
+}
+
+/**
+ * Browser side: each shopper line with the assistant text that answered it,
+ * up to the next shopper line. Without the replies, an isolate with no
+ * transcript read every past request as pending and redid a finished one.
+ */
+export function recentExchanges(blocks: { kind: string; text?: string }[]): RecallExchange[] {
+  const out: RecallExchange[] = [];
+  for (const block of blocks) {
+    if (block.kind === 'user') {
+      out.push({ user: clean(block.text), assistant: '' });
+    } else if (block.kind === 'say' && out.length) {
+      const last = out[out.length - 1];
+      last.assistant = clean(`${last.assistant} ${block.text ?? ''}`);
+    }
+  }
+  return capExchanges(out.filter((e) => e.user));
+}
+
+/** Server side: what a request claims was said. Drops anything that is not two strings. */
+export function exchangesFrom(raw: unknown): RecallExchange[] {
+  if (!Array.isArray(raw)) return [];
+  const out: RecallExchange[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const { user, assistant } = item as { user?: unknown; assistant?: unknown };
+    if (typeof user !== 'string' || typeof assistant !== 'string') continue;
+    const u = clean(user);
+    if (!u) continue;
+    out.push({ user: u, assistant: clean(assistant) });
+  }
+  return capExchanges(out);
+}
+
 /**
  * One exchange to prepend when this isolate has no transcript.
  * Null when the browser sent nothing worth remembering.
  */
-export function recallPair(input: { prior: string[]; shown: ShownProduct[] }): { user: string; assistant: string } | null {
+export function recallPair(input: {
+  prior: string[];
+  shown: ShownProduct[];
+  exchanges?: RecallExchange[];
+}): { user: string; assistant: string } | null {
   const prior = input.prior.map((line) => line.trim()).filter(Boolean).slice(-6);
+  const exchanges = (input.exchanges ?? []).slice(0, EXCHANGE_CAP);
   const shown = input.shown.slice(0, SHOWN_CAP);
-  if (!prior.length && !shown.length) return null;
-  const user = prior.length ? prior.join('\n') : 'Seguimos con lo que ya vimos.';
-  const lines = [
+  if (!prior.length && !shown.length && !exchanges.length) return null;
+  const user = exchanges.length
+    ? ['Earlier in this chat:', ...exchanges.flatMap((e) => [`Shopper: ${e.user}`, `You: ${e.assistant || '(no reply)'}`])].join('\n')
+    : prior.length
+      ? prior.join('\n')
+      : 'Seguimos con lo que ya vimos.';
+  const lines: string[] = [];
+  if (exchanges.length) {
+    lines.push('Those requests were already handled. Answer only the new message. Do not redo an earlier request.');
+  }
+  lines.push(
     'Those lines were already said in this chat. Do not greet again. Do not ask again for a supermarket or a postal code that is already in those lines or on the session banner. If the banner has no postal code and one of the lines has one, call set_location before searching.',
-  ];
+  );
   if (shown.length) {
     lines.push(
       'These products are already on the shopper screen. If they ask to build the cart, search each name again and add that product with add_to_cart, then get_cart_link. Do not say the conversation was empty.',

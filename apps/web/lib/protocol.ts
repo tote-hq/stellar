@@ -216,6 +216,12 @@ export interface ChatRequest {
    */
   prior?: string[];
   /**
+   * The shopper's lines with the replies that followed, the first and the
+   * newest, capped by the sender. Lets an isolate with no transcript tell a
+   * finished request from a pending one. Old bundles send only `prior`.
+   */
+  exchanges?: { user: string; assistant: string }[];
+  /**
    * The products already on screen, names and sku ids only. Prices stay on
    * the server. Absent when nothing has been shown.
    */
