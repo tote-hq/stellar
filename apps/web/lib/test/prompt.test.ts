@@ -128,3 +128,11 @@ describe('each prompt rule is stated once', () => {
     });
   }
 });
+
+describe('asking the chain names both (#257)', () => {
+  for (const lang of ['es', 'en'] as const) {
+    it(`${lang}: names both Día and Coto when asking`, () => {
+      assert.match(changuitoPrompt(lang), /When you ask which chain, name both Día and\s+Coto\. Never offer only one chain\./);
+    });
+  }
+});
