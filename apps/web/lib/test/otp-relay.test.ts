@@ -66,6 +66,9 @@ const memoryAdmin: AdminStore = {
   async notifications() {
     return [];
   },
+  async notificationPage() {
+    return { notes: [], unread: 0, more: false };
+  },
   async markRead() {
     return undefined;
   },

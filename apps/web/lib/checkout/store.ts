@@ -143,6 +143,12 @@ interface Store {
   get(orderId: string): Promise<CheckoutRecord | undefined>;
   set(rec: CheckoutRecord): Promise<void>;
   listByBuyer(buyer: string): Promise<CheckoutRecord[]>;
+  /** Buyer per order, in at most two queries. A missing order maps to null. */
+  buyersOf(orderIds: readonly string[]): Promise<Map<string, string | null>>;
+}
+
+function buyerOf(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null;
 }
 
 function postgresStore(): Store {
@@ -159,6 +165,35 @@ function postgresStore(): Store {
         if ((err as { code?: string }).code === '42P01') return undefined;
         throw err;
       }
+    },
+    async buyersOf(orderIds) {
+      const ids = [...new Set(orderIds)];
+      const found = new Map<string, string | null>(ids.map((id) => [id, null]));
+      if (ids.length === 0) return found;
+      const sql = db();
+      // kv wins over manual_checkout, as in get().
+      const fromKv = new Map<string, string | null>();
+      const kvRows = await sql`
+        select key, value->>'buyer' as buyer from kv
+         where key in ${sql(ids.map(KEY))} and expires_at > now()`;
+      for (const row of kvRows as unknown as { key: string; buyer: unknown }[]) {
+        fromKv.set(row.key.slice(KEY('').length), buyerOf(row.buyer));
+      }
+      const rest = ids.filter((id) => !fromKv.has(id));
+      if (rest.length > 0) {
+        try {
+          const rows = await sql`
+            select order_id, record->>'buyer' as buyer from manual_checkout
+             where order_id in ${sql(rest)}`;
+          for (const row of rows as unknown as { order_id: string; buyer: unknown }[]) {
+            found.set(row.order_id, buyerOf(row.buyer));
+          }
+        } catch (err) {
+          if ((err as { code?: string }).code !== '42P01') throw err;
+        }
+      }
+      for (const [id, buyer] of fromKv) found.set(id, buyer);
+      return found;
     },
     async listByBuyer(buyer) {
       let manual: CheckoutRecord[] = [];
@@ -218,6 +253,9 @@ function memoryStore(): Store {
   return {
     async get(orderId) {
       return map.get(orderId);
+    },
+    async buyersOf(orderIds) {
+      return new Map([...new Set(orderIds)].map((id) => [id, buyerOf(map.get(id)?.buyer)]));
     },
     async listByBuyer(buyer) {
       return [...map.values()].filter((rec) => rec.buyer === buyer);
