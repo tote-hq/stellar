@@ -185,9 +185,12 @@ the agent re-asking a question the user had already answered while the page
 still showed every bubble — the user sees continuity the server does not have,
 which is the worst shape a bug can take.
 
-`turn-store.ts` puts it in Redis (Upstash REST) keyed by session, with a one
-hour TTL, and **falls back to the in-process Map when no credentials are set**
-so a fresh clone still runs.
+`turn-store.ts` puts it in the Postgres `kv` table (`lib/kv.ts`) keyed by
+session, with a one hour TTL, and **falls back to the in-process Map when there
+is no `DATABASE_URL`** so a fresh clone still runs. It used to be Redis; Redis
+left with the move to Workers and this file stayed on its Map, so every isolate
+had its own history. The backend is picked on each call, not at import: on the
+Worker `DATABASE_URL` is set per request.
 
 Three things to know before editing it:
 
@@ -221,14 +224,14 @@ continue comes back **read-only** rather than pretending, which is what
 mounts empty while `activeChatId` is set reopens that chat through `openChat`,
 never `resume` on its own.
 
-**Three stores hold a conversation, and they are not redundant.** Redis
-(`turn-store.ts`) is the working store the hop loop reads up to twelve times a
+**Three stores hold a conversation, and they are not redundant.** The `kv`
+table (`turn-store.ts`) is the working store the hop loop reads up to twelve times a
 turn, at a one hour TTL. localStorage (`chat-store.ts`) is what the shopper
 sees. Postgres (`chat-archive.ts` → the `chat` table) is the record: it outlives
 the TTL, survives a cleared browser, and is what an order is joined back to.
 
 The archive is one write per turn, in the same place and under the same rule as
-the Redis one — **only after a clean return** — and it matters more there: a
+the `kv` one — **only after a clean return** — and it matters more there: a
 transcript archived with an assistant `tool_use` that has no matching
 `tool_result` is a permanent copy of a pairing the API rejects. It is also
 **only for a signed-in wallet**. `chat.address` is `not null` and that is the

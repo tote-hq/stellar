@@ -2,7 +2,8 @@ import type Anthropic from '@anthropic-ai/sdk';
 import type { Cart, Product } from '@changuito/mcp/types';
 
 import { decodeCotoRealDia, decodeDiaPairs, type CotoRealDia, type DiaPair } from '../checkout/coto-real.ts';
-import { Redis } from '@upstash/redis';
+import { hasDatabase } from '../db.ts';
+import { kvGet, kvSet } from '../kv.ts';
 
 // Type-only, deliberately: a store that imported the agent loop would drag the
 // Anthropic client and the whole MCP bridge in behind it, for a file that only
@@ -24,12 +25,15 @@ import type { CotoCacheItem, SearchRecord } from './render-tools';
  * History cannot ride along in the snapshot the way a postal code can. The
  * snapshot is public — a cart id is already handed over as a URL — whereas the
  * transcript is the conversation itself, and it grows every hop. So it goes to
- * Redis instead, keyed by session.
+ * the Postgres `kv` table (`lib/kv.ts`), keyed by session.
  *
- * With no Redis configured — a fresh clone, `npm run dev`, nobody's account —
- * this falls back to the in-process Map it replaces. One developer on one
- * machine has exactly one instance, so the Map is not a compromise there; it is
- * the same guarantee for free.
+ * It used to go to Redis. Redis left the deploy with the move to Workers, and
+ * this file stayed on its in-process fallback, so on the Worker every isolate
+ * had its own history and a message that landed elsewhere started empty.
+ *
+ * With no database — a fresh clone, `npm run dev` without one — this falls back
+ * to an in-process Map. One developer on one machine has exactly one instance,
+ * so the Map is not a compromise there; it is the same guarantee for free.
  */
 
 /**
@@ -204,37 +208,24 @@ export interface TurnStore {
   /** The conversation so far, or undefined to start one. */
   get(sessionId: string): Promise<Turn | undefined>;
   set(sessionId: string, turn: Turn): Promise<void>;
-  /** For the banner in the server log, so it is obvious which one is running. */
-  readonly kind: 'redis' | 'memory';
+}
+
+/** The two kv calls the Postgres backend needs. Injected so tests need no database. */
+export interface TurnKv {
+  get(key: string): Promise<unknown>;
+  set(key: string, value: unknown, ttlSeconds: number): Promise<void>;
 }
 
 /**
- * `KV_REST_API_URL` / `KV_REST_API_TOKEN` and `UPSTASH_REDIS_REST_URL` /
- * `UPSTASH_REDIS_REST_TOKEN` are the same REST endpoint, so both pairs are
- * accepted and neither is worth making the reader care about.
- *
- * The REST pair is the one to use, not `REDIS_URL` or `KV_URL`: those are
- * `rediss://` strings for a TCP client, and a TCP connection per isolate is the
- * connection-limit problem that picking an HTTP client avoids.
+ * The `kv` table. A database that is down should cost the user their history,
+ * not their turn: `get` starts a fresh conversation, `set` leaves the old value
+ * to expire. Either is survivable; a 500 is not.
  */
-function credentials(): { url: string; token: string } | undefined {
-  const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
-  return url && token ? { url, token } : undefined;
-}
-
-function redisStore(url: string, token: string): TurnStore {
-  const redis = new Redis({ url, token });
-
+function postgresStore(io: TurnKv): TurnStore {
   return {
-    kind: 'redis',
-
-    // A Redis that is down should cost the user their history, not their turn.
-    // Both paths swallow and degrade: `get` starts a fresh conversation, `set`
-    // leaves the old value to expire. Either is survivable; a 500 is not.
     async get(sessionId) {
       try {
-        return decodeTurn(await redis.get(KEY(sessionId)));
+        return decodeTurn(await io.get(KEY(sessionId)));
       } catch (e) {
         console.error('[turn-store] read failed, starting fresh:', e);
         return undefined;
@@ -243,7 +234,7 @@ function redisStore(url: string, token: string): TurnStore {
 
     async set(sessionId, turn) {
       try {
-        await redis.set(KEY(sessionId), encodeTurn(turn), { ex: TTL_SECONDS });
+        await io.set(KEY(sessionId), encodeTurn(turn), TTL_SECONDS);
       } catch (e) {
         console.error('[turn-store] write failed, history not saved:', e);
       }
@@ -261,8 +252,6 @@ function memoryStore(): TurnStore {
   const MAX = 64;
 
   return {
-    kind: 'memory',
-
     async get(sessionId) {
       const hit = turns.get(sessionId);
       if (!hit) return undefined;
@@ -284,28 +273,42 @@ function memoryStore(): TurnStore {
   };
 }
 
+export type TurnStoreKind = 'postgres' | 'memory';
+
 /**
- * A store aimed at one REST endpoint.
+ * A store that picks its backend on every call, not at import.
  *
- * `turnStore()` reads the environment once and keeps that answer for the
- * process. A test that starts its own Redis — standing in for Upstash —
- * has to point at that endpoint without changing the one already chosen.
+ * On the Worker, `DATABASE_URL` is copied from the Hyperdrive binding per
+ * request (`worker.ts` → `db.ts`), so a choice made when the route module loads
+ * can see no database and pin memory for the life of the isolate. Asking each
+ * time costs one string check.
  */
-export function turnStoreAt(url: string, token: string): TurnStore {
-  return redisStore(url, token);
+export function turnStoreWith(io: TurnKv, env: NodeJS.ProcessEnv = process.env): TurnStore & { kind(): TurnStoreKind } {
+  const pg = postgresStore(io);
+  const mem = memoryStore();
+  const announced = new Set<TurnStoreKind>();
+  const pick = (): TurnStore => {
+    const kind: TurnStoreKind = hasDatabase(env) ? 'postgres' : 'memory';
+    if (!announced.has(kind)) {
+      announced.add(kind);
+      console.log(
+        kind === 'postgres'
+          ? '[turn-store] Postgres kv — history survives isolates.'
+          : '[turn-store] in-memory — no DATABASE_URL, history is lost across isolates.',
+      );
+    }
+    return kind === 'postgres' ? pg : mem;
+  };
+  return {
+    kind: () => (hasDatabase(env) ? 'postgres' : 'memory'),
+    get: (sessionId) => pick().get(sessionId),
+    set: (sessionId, turn) => pick().set(sessionId, turn),
+  };
 }
 
 let store: TurnStore | undefined;
 
 export function turnStore(): TurnStore {
-  if (!store) {
-    const creds = credentials();
-    store = creds ? redisStore(creds.url, creds.token) : memoryStore();
-    console.log(
-      store.kind === 'redis'
-        ? '[turn-store] Redis — history survives cold starts.'
-        : '[turn-store] in-memory — history is lost when this process restarts. Set KV_REST_API_URL and KV_REST_API_TOKEN to persist it.',
-    );
-  }
+  if (!store) store = turnStoreWith({ get: kvGet, set: kvSet });
   return store;
 }

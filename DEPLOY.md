@@ -260,12 +260,10 @@ the login cookie and the faucet. With no database the faucet is closed.
 The SEP-53 proof is still required.
 
 No Redis. The chat and faucet quotas count in Postgres (`quota` table,
-`lib/kv.ts`). Production without `DATABASE_URL` refuses them. `KV_REST_API_URL`
-/ `KV_REST_API_TOKEN` are still read by `lib/agent/turn-store.ts` alone, and
-are optional. Without them a conversation's history lives in the isolate's
-memory: it survives while the same isolate serves the shopper, and is lost on
-a cold start or a deploy. Moving the turn store to the `kv` table is a
-separate change.
+`lib/kv.ts`). Production without `DATABASE_URL` refuses them. A conversation's
+in-flight history is in the same database, in the `kv` table, for one hour
+(`lib/agent/turn-store.ts`). Without `DATABASE_URL` it lives in the isolate's
+memory and is lost when another isolate serves the shopper.
 
 `NODE_ENV=production` is set by `cloudflare.config.ts` itself. It is not
 optional: the app reads it at runtime, and on a Worker `process.env` holds
@@ -318,8 +316,8 @@ needs them.
 | `TURNSTILE_SECRET_KEY` | **required**, the matching secret | server only |
 | `FX_ARS_PER_USD` | optional, e.g. `1500` | server only |
 
-`KV_REST_API_URL` and `KV_REST_API_TOKEN` are optional and are not a quota
-store. See [2.6](#26-conversation-history-and-quotas).
+`KV_REST_API_URL` and `KV_REST_API_TOKEN` are no longer read. See
+[2.6](#26-conversation-history-and-quotas).
 
 **Preview — the demo pays for itself:**
 
@@ -439,17 +437,14 @@ answer 503 instead of running with no ceiling. Redis is not that store, and
 the Upstash integration this section used to prescribe is not part of the
 current deploy.
 
-`KV_REST_API_URL` and `KV_REST_API_TOKEN` are optional. `lib/agent/turn-store.ts`
-reads them for the in-flight conversation, with a one hour TTL. Without the
-pair the turn lives in the isolate's memory and is lost on a cold start or a
-deploy. A signed-in transcript is also written to Postgres, which is the
+`lib/agent/turn-store.ts` keeps the in-flight conversation in the `kv`
+table, with a one hour TTL. Without `DATABASE_URL` the turn lives in the
+isolate's memory and is lost when another isolate serves the shopper. A signed-in transcript is also written to Postgres, which is the
 record that outlives that hour and a cleared browser. `chat-store.ts` keeps
 the blocks the shopper sees in localStorage.
 
-Leave the pair unset unless you want that turn store in Redis. If you do,
-use the REST names, not `REDIS_URL` or `KV_URL`: those are `rediss://` strings
-for a TCP client. A database created at upstash.com names the same endpoint
-`UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`; both are read.
+`KV_REST_API_URL`, `KV_REST_API_TOKEN` and the `UPSTASH_REDIS_REST_*` pair
+are no longer read. Remove them from any deployment that still has them.
 
 ### 2.8 Who may pay
 
