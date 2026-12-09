@@ -20,6 +20,7 @@ export type ControlView = {
 };
 
 const CHANGING = 'Cambiando el control…';
+const SHOPPER = 'El cliente tiene que responder en la app. No hace falta hacer nada acá.';
 
 function pair(take: boolean, handBack: boolean): ControlButton[] {
   return [
@@ -40,6 +41,16 @@ export function controlView(
       tone: 'agent',
       note,
       buttons: pair(!pending, false),
+    };
+  }
+  // The sandbox reports `human` while the shopper answers too (the agent must
+  // not drive), but the operator has nothing to do then (changuito-tasks#259).
+  if (state.control === 'human' && state.phase === 'needs_shopper') {
+    return {
+      badge: 'Espera al cliente',
+      tone: null,
+      note: note ?? SHOPPER,
+      buttons: pair(false, false),
     };
   }
   if (state.control === 'human') {
