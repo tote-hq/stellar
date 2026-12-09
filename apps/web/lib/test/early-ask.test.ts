@@ -4,6 +4,8 @@ import { describe, it } from 'node:test';
 import { STARTERS, stateBanner } from '../agent/prompt.ts';
 import {
   CITY_ASK,
+  CITY_ASK_EN,
+  cityInMessage,
   canonicalCity,
   cityFromAnswer,
   earlyCityAsk,
@@ -187,5 +189,40 @@ describe('earlyCityAsk', () => {
       stateBanner({ retailer: 'dia', postalCode: '1425', city: 'Rosario' }),
       '[session: dia, CP 1425, Rosario, cart empty]',
     );
+  });
+});
+
+describe('a city named inside a longer message', () => {
+  const city = (text: string) => cityInMessage(text);
+
+  it('finds CABA next to a postal code and a request', () => {
+    assert.equal(city('CP 1425, CABA. ¿Cuánto sale el aceite?'), 'Ciudad de Buenos Aires');
+  });
+
+  it('finds Capital Federal', () => {
+    assert.equal(city('vivo en Capital Federal, cp 1414'), 'Ciudad de Buenos Aires');
+  });
+
+  it('reads dots and accents', () => {
+    assert.equal(city('C.A.B.A.'), 'Ciudad de Buenos Aires');
+    assert.equal(city('Ciudad Autónoma de Buenos Aires'), 'Ciudad de Buenos Aires');
+  });
+
+  it('matches whole words only', () => {
+    assert.equal(city('arroz y fideos'), null);
+    assert.equal(city('cabaña'), null);
+  });
+
+  it('stores the city so the fixed question is not asked', () => {
+    let stored: string | undefined;
+    const state = { getCity: () => stored, setCity: (c: string) => { stored = c; } };
+    rememberCity(state, [], 'CP 1425, CABA. ¿Cuánto sale el aceite?');
+    assert.equal(stored, 'Ciudad de Buenos Aires');
+    assert.equal(earlyCityAsk({ hasLocation: false, hasCity: Boolean(stored), knownPostal: true }), null);
+  });
+
+  it('asks the city in the shopper language', () => {
+    assert.equal(earlyCityAsk({ hasLocation: false, hasCity: false, knownPostal: true, lang: 'en' }), CITY_ASK_EN);
+    assert.equal(earlyCityAsk({ hasLocation: false, hasCity: false, knownPostal: true, lang: 'es' }), CITY_ASK);
   });
 });
