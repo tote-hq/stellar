@@ -70,7 +70,7 @@ live in `lib/pay/`; the port is `lib/ledger/`. Full detail, and why, in
 | Store | Holds | Lifetime |
 |---|---|---|
 | **MCP session snapshot** | retailer, postal code, cart id | the browser holds it and sends it back each turn |
-| **Upstash Redis** | the hop loop's conversation history | 1h TTL, falls back to an in-process `Map` |
+| **Postgres `kv` table** | the hop loop's conversation history | 1h TTL, falls back to an in-process `Map` with no database |
 | **localStorage** | the transcript the shopper sees, and their chat list | the browser |
 | **Postgres** | orders, deposits, cards, archived chats, chat and faucet quotas | the record, and the counters |
 
@@ -140,13 +140,12 @@ here.
 |---|---|
 | **Cloudflare Workers** | the shopper app, via vinext. Node runtime (`nodejs_compat`). `maxDuration = 300` on `/api/chat` — a basket is a dozen HTTPS round trips to a storefront |
 | **Postgres** | orders, deposits, cards, archived chats, and the chat and faucet quotas, over `DATABASE_URL` |
-| **Upstash Redis** | optional. The in-flight turn only (`lib/agent/turn-store.ts`), 1h TTL, falling back to memory. `KV_REST_API_URL` / `KV_REST_API_TOKEN`, or the `UPSTASH_REDIS_REST_*` pair. Not the quotas |
 | **Cloudflare Turnstile** | the human gate in `middleware.ts`. Unset in production it fails **shut**: every `/api/*` route but `/api/human` answers 403 |
 | **Stellar** | Horizon on both networks; Soroban RPC and friendbot on testnet |
 | **stellar.expert** | explorer links |
 
-No hosted KV client is used. That client is deprecated, and those stores moved
-to Upstash in December 2024. This app talks to Upstash's REST API directly.
+No Redis. The in-flight turn, the checkout record and the quotas are Postgres
+tables (`kv`, `quota`) behind `lib/kv.ts`.
 
 ## Tests
 
@@ -219,7 +218,6 @@ in `apps/web/.env.example`; setup in [`../DEPLOY.md`](../DEPLOY.md).
 | `REAL_MODE_OPEN_TO_ALL` | no | drops the allowlist, **not** the SEP-53 signature |
 | `NEXT_PUBLIC_TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | in production | the human gate. The secret alone decides it, and unset in production it fails shut |
 | `CHG_SESSION_SECRET` | in production | signs the httpOnly login cookie. Unset, nobody can sign in |
-| `KV_REST_API_URL`, `KV_REST_API_TOKEN` | no | conversation history across restarts; falls back to an in-process Map |
 | `FX_ARS_PER_USD` | no | pin the rate so a demo quotes the same number every time |
 | `AGENT_MODEL`, `AGENT_EFFORT`, `AGENT_USAGE` | no | model override; the speed knob; per-hop token logging including cache reads and writes |
 | `NEXT_PUBLIC_GA_MEASUREMENT_ID`, `NEXT_PUBLIC_META_PIXEL_ID`, `NEXT_PUBLIC_CLARITY_PROJECT_ID` | no | analytics. Unset, nothing loads |
