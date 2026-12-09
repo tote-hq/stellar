@@ -269,6 +269,52 @@ class CotoDeliveryTest(unittest.TestCase):
         self.assertGreaterEqual(page.delivery_reads, 2)
         self.assertNotIn("/agregar-domicilio", " ".join(page.gotos))
 
+    def test_pickup_saved_selection_lands_on_a_later_read(self):
+        page = _pickup_saved_page()
+        late = page.finish_select
+        reads_at_click = []
+
+        def select_later():
+            reads_at_click.append(page.delivery_reads)
+
+        page.finish_select = select_later
+        real_evaluate = page.evaluate
+
+        async def evaluate(script, url):
+            if reads_at_click and page.delivery_reads >= reads_at_click[0] + 2:
+                late()
+            return await real_evaluate(script, url)
+
+        page.evaluate = evaluate
+        out = _run(page, {"fulfillment": "pickup", "pickup_branch": "(56)"})
+        self.assertEqual(out, {"ok": True})
+        self.assertEqual(page.clicks, ["Seleccionar"])
+        self.assertGreaterEqual(page.delivery_reads, 4)
+
+    def test_pickup_saved_never_selected_is_unverified_after_the_wait(self):
+        page = _pickup_saved_page()
+        page.finish_select = lambda: None
+        out = _run(page, {"fulfillment": "pickup", "pickup_branch": "(56)"})
+        self.assertEqual(out, {"needs_human": True, "reason": "delivery_unverified"})
+        # One read to open the options, then a bounded number of checks.
+        self.assertLessEqual(page.delivery_reads, 1 + 8)
+        self.assertGreater(page.delivery_reads, 2)
+
+    def test_pickup_saved_clears_the_address_popup_before_seleccionar(self):
+        page = _pickup_saved_page()
+        driver = _driver(page)
+
+        async def clear(_order):
+            page.clicks.append("popup")
+            return {"cleared": ["address_popup"]}
+
+        driver._clear_delivery_overlays = clear
+        out = asyncio.run(driver.delivery({"fulfillment": "pickup", "pickup_branch": "(56)"}))
+        self.assertEqual(out, {"ok": True})
+        self.assertIn("Seleccionar", page.clicks)
+        self.assertLess(page.clicks.index("popup"), page.clicks.index("Seleccionar"))
+        self.assertEqual(page.clicks[page.clicks.index("Seleccionar") - 1], "popup")
+
     def test_pickup_branch_not_saved_is_added_from_sucursal_cards(self):
         page = _new_branch_page(cards=["Sucursal NORTE (10)", _BRANCH])
         out = _run(page, {"fulfillment": "pickup", "pickup_branch": _BRANCH})

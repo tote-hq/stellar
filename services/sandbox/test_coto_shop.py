@@ -367,6 +367,28 @@ class EmptyCartTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Vaciar Carro", page.clicks)
         self.assertNotIn("Guardar Carro", page.clicks)
 
+    async def test_empty_cart_clears_overlays_before_deleting(self):
+        import coto_shop
+
+        page = CartDom([_cart(["Yerba"], count=1), _load("cart_empty.json")])
+        page.get_by_role = lambda role, name=None: _Locator([])
+        calls = []
+
+        async def clear(target, order):
+            calls.append(len(page.clicks))
+            page.clicks.append("popup")
+            return {"cleared": ["address_popup"]}
+
+        original = coto_shop.clear_overlays
+        coto_shop.clear_overlays = clear
+        try:
+            self.assertEqual(await empty_cart(page), {"ok": True})
+        finally:
+            coto_shop.clear_overlays = original
+        self.assertEqual(calls, [0])
+        self.assertEqual(page.clicks[0], "popup")
+        self.assertIn("Eliminar producto", page.clicks)
+
     async def test_empty_cart_never_clicks_vaciar_carro(self):
         page = CartDom([_cart(["Yerba", "Leche"]), _load("cart_empty.json")])
         await empty_cart(page)

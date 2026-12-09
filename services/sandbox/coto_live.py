@@ -556,8 +556,13 @@ class LiveCotoDriver:
         if saved is not None:
             name = str(saved.get("name") or "")
             if name:
+                # The location popover can cover the card. Coto also applies
+                # Seleccionar a moment after the click, so one read is too soon.
+                overlays = await self._clear_delivery_overlays(order)
+                if overlays.get("needs_human"):
+                    return overlays
                 await self._click_address_card(lambda text, name=name: name in str(text))
-            return await self._verify("pickup", wanted)
+            return await self._verify_until("pickup", wanted)
         return await self._add_pickup(order, wanted)
 
     async def _deliver_from_rows(self, order: dict) -> dict:
@@ -613,10 +618,25 @@ class LiveCotoDriver:
             return {"ok": True}
         street = match.get("street")
         number = match.get("number")
+        overlays = await self._clear_delivery_overlays(order)
+        if overlays.get("needs_human"):
+            return overlays
         await self._click_address_card(
             lambda text, street=street, number=number: _text_has_address(text, street, number)
         )
-        return await self._verify("home")
+        return await self._verify_until("home")
+
+    async def _verify_until(self, kind: str, branch_id: str | None = None, timeout_s: int = 8) -> dict:
+        """`_verify` about once a second until it passes or `timeout_s` reads are spent."""
+        wait = getattr(self.page, "wait_for_timeout", None)
+        result = {"needs_human": True, "reason": "delivery_unverified"}
+        for attempt in range(max(1, int(timeout_s))):
+            if attempt and callable(wait):
+                await wait(1000)
+            result = await self._verify(kind, branch_id)
+            if result.get("ok") or result.get("reason") == "delivery_api_unavailable":
+                return result
+        return result
 
     async def _verify(self, kind: str, branch_id: str | None = None) -> dict:
         raw = await api_get(self.page, "delivery_options")
@@ -774,6 +794,8 @@ class LiveCotoDriver:
             if target is None:
                 return _sku_rejected(line)
             await self.page.goto(target, wait_until="domcontentloaded")
+            # The location popover covers Agregar as it covers the delivery cards.
+            await self._clear_delivery_overlays({})
             if _is_name_search(target):
                 if not await open_result(self.page, line):
                     # No row for this name is not a rejection.

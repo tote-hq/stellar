@@ -11,7 +11,7 @@ import unicodedata
 from urllib.parse import urljoin
 
 from coto_api import api_get, parse_cart
-from coto_overlays import _normalize
+from coto_overlays import _normalize, clear_overlays
 
 _ORIGIN = "https://www.coto.com.ar/"
 _CART_PAGE = "https://www.coto.com.ar/carrito"
@@ -120,6 +120,14 @@ async def empty_cart(page, *, max_rounds=None) -> dict:
         return {"ok": True}
     rounds = count + 2 if max_rounds is None else max_rounds
     await page.goto(_CART_PAGE, wait_until="domcontentloaded")
+    # The location popover opens on /carrito too and takes the delete clicks.
+    if callable(getattr(page, "get_by_role", None)):
+        try:
+            cleared = await clear_overlays(page, {})
+        except Exception:
+            cleared = {}
+        if cleared.get("needs_human"):
+            return cleared
     for _ in range(max(0, rounds)):
         delete = await _first_visible(
             page.locator("shopping-cart-main").locator(_DELETE)
