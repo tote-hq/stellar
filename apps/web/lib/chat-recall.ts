@@ -2,8 +2,9 @@
  * What the shopper can already see, sent back because the next isolate
  * often cannot.
  *
- * The turn store is an in-process map on this Worker, so a message that
- * lands elsewhere starts with an empty transcript. The browser still has
+ * The turn store is the Postgres `kv` table, but a deployment with no
+ * database keeps it in each isolate's memory, and a row can expire or fail
+ * to write, so a message can still start with an empty transcript. The browser still has
  * the lines they typed and the products on screen. Those come back on the
  * request, and when the server has no transcript yet they are written in
  * as one exchange the model reads and the shopper does not see again.

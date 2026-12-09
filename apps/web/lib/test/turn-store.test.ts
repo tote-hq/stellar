@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import type { Cart, Product } from '@changuito/mcp/types';
 
 import type { Turn } from '../agent/loop.ts';
-import { decodeTurn, encodeTurn } from '../agent/turn-store.ts';
+import { decodeTurn, encodeTurn, turnStoreWith, type TurnKv } from '../agent/turn-store.ts';
 
 // Built here rather than imported from the loop: `newTurnState` lives next to
 // the Anthropic client, and this file has no reason to load one.
@@ -166,4 +166,77 @@ test('junk decodes to undefined instead of throwing', () => {
   ]) {
     assert.equal(decodeTurn(junk), undefined, `should have rejected: ${JSON.stringify(junk)}`);
   }
+});
+
+// ------------------------------------------------------------ the kv backend
+
+function fakeKv() {
+  const rows = new Map<string, unknown>();
+  const calls: { op: string; key: string; ttl?: number; value?: unknown }[] = [];
+  const io: TurnKv = {
+    async get(key) {
+      calls.push({ op: 'get', key });
+      return rows.get(key);
+    },
+    async set(key, value, ttl) {
+      calls.push({ op: 'set', key, ttl, value });
+      rows.set(key, JSON.parse(JSON.stringify(value)));
+    },
+  };
+  return { io, rows, calls };
+}
+
+const WITH_DB = { DATABASE_URL: 'postgres://example.invalid/db' } as unknown as NodeJS.ProcessEnv;
+
+test('set writes the encoded turn under the session key for one hour', async () => {
+  const kv = fakeKv();
+  const store = turnStoreWith(kv.io, WITH_DB);
+  const turn = newTurnState();
+  turn.cache.products.set('1', product('1', 'Arroz'));
+  await store.set('s1', turn);
+  const write = kv.calls.find((c) => c.op === 'set');
+  assert.equal(write?.key, 'changuito:turn:s1');
+  assert.equal(write?.ttl, 3600);
+  assert.deepEqual((write?.value as { products: unknown }).products, [['1', product('1', 'Arroz')]]);
+});
+
+test('get reads back a turn with its product Map', async () => {
+  const kv = fakeKv();
+  const store = turnStoreWith(kv.io, WITH_DB);
+  const turn = newTurnState();
+  turn.cache.products.set('1', product('1', 'Arroz'));
+  await store.set('s1', turn);
+  const back = await store.get('s1');
+  assert.ok(back?.cache.products instanceof Map);
+  assert.equal(back?.cache.products.get('1')?.name, 'Arroz');
+});
+
+test('a missing row starts a fresh conversation', async () => {
+  const store = turnStoreWith(fakeKv().io, WITH_DB);
+  assert.equal(await store.get('nobody'), undefined);
+});
+
+test('a failed read or write costs the history, never the turn', async () => {
+  const broken: TurnKv = {
+    async get() { throw new Error('db down'); },
+    async set() { throw new Error('db down'); },
+  };
+  const store = turnStoreWith(broken, WITH_DB);
+  assert.equal(await store.get('s1'), undefined);
+  await assert.doesNotReject(store.set('s1', newTurnState()));
+});
+
+test('the backend is chosen on each call, not at import', async () => {
+  const kv = fakeKv();
+  const env = {} as unknown as NodeJS.ProcessEnv;
+  const store = turnStoreWith(kv.io, env);
+  assert.equal(store.kind(), 'memory');
+  await store.set('m', newTurnState());
+  assert.ok(await store.get('m'));
+  assert.equal(kv.calls.length, 0);
+
+  env.DATABASE_URL = 'postgres://example.invalid/db';
+  assert.equal(store.kind(), 'postgres');
+  await store.set('p', newTurnState());
+  assert.equal(kv.calls.some((c) => c.op === 'set' && c.key === 'changuito:turn:p'), true);
 });
