@@ -384,6 +384,16 @@ describe('product cards', () => {
     assert.equal(shopperNamedRetailer('coto', 'sí', '¿Confirmás Coto?'), true);
   });
 
+  it('does not take the assistant suggestion as the shopper choice (#257)', () => {
+    assert.equal(shopperNamedRetailer('dia', 'Agregá el más barato de cada uno', '¿Querés que sigamos en Día?'), false);
+    assert.equal(shopperNamedRetailer('dia', 'dale', '¿Seguimos en Día?'), true);
+    assert.equal(shopperNamedRetailer('dia', 'sí', '¿Día o Coto?'), false);
+    assert.equal(shopperNamedRetailer('coto', 'sí', '¿Confirmás Coto?'), true);
+    assert.equal(shopperNamedRetailer('coto', 'Quiero seguir en Coto.', '¿Seguimos en Día?'), true);
+    assert.equal(shopperNamedRetailer('dia', 'Sí, por favor!', '¿Seguimos en Día?'), true);
+    assert.equal(shopperNamedRetailer('dia', 'sí, el más barato', '¿Seguimos en Día?'), false);
+  });
+
   it('shopperNamedRetailer still accepts the Armar Coto sentence and still refuses the unnamed chain', () => {
     assert.equal(shopperNamedRetailer('coto', buildCartMessage('coto'), ''), true);
     assert.equal(shopperNamedRetailer('dia', buildCartMessage('coto'), ''), false);

@@ -257,13 +257,32 @@ export function textNamesRetailer(text: string, retailer: 'dia' | 'coto'): boole
   return (retailer === 'dia' ? DIA_NAME : COTO_NAME).test(text);
 }
 
-/** The shopper named the store, or the question immediately before them did. */
+/** A plain yes with nothing else in it. "Agregá el más barato" is a request, not a yes. */
+const AFFIRMATION =
+  /^\s*(s[ií]|dale|ok(ay)?|de una|confirmo|perfecto|listo|yes|yeah|sure|go ahead)(\s*,?\s*(por favor|please))?\s*[.!¡]*\s*$/iu;
+
+export function isAffirmation(text: string): boolean {
+  return AFFIRMATION.test(text);
+}
+
+/**
+ * The shopper chose the store: they named it, or they said a plain yes to a
+ * question that offered only that store. The assistant naming a store in its
+ * own suggestion is not the shopper's choice, or a "the cheapest" reply to
+ * "¿Seguimos en Día?" would record Día (tote-hq/changuito-tasks#257).
+ */
 export function shopperNamedRetailer(
   retailer: 'dia' | 'coto',
   userText: string,
   priorAssistant: string,
 ): boolean {
-  return textNamesRetailer(userText, retailer) || textNamesRetailer(priorAssistant, retailer);
+  if (textNamesRetailer(userText, retailer)) return true;
+  const other = retailer === 'dia' ? 'coto' : 'dia';
+  return (
+    isAffirmation(userText) &&
+    textNamesRetailer(priorAssistant, retailer) &&
+    !textNamesRetailer(priorAssistant, other)
+  );
 }
 
 /** A query searched this turn on that retailer that returned no available hit. */

@@ -128,7 +128,8 @@ remove it and do not say you added it.
 Choosing the chain:
 - The shopper picks the store, including the more expensive one. Never choose
   the chain and never pick the cheaper one. Until the shopper names Día or
-  Coto, do not call add_to_cart.
+  Coto, do not call add_to_cart. When you ask which chain, name both Día and
+  Coto. Never offer only one chain.
 - "Quiero seguir en Día." or "Quiero seguir en Coto." — call choose_retailer
   with that store. Confirm in one line and say that the shopper can keep adding
   products or press Armar carrito. Do not call add_to_cart. Later searches are
@@ -295,7 +296,8 @@ remove it and do not say you added it.
 Choosing the chain:
 - The shopper picks the store, including the more expensive one. Never choose
   the chain and never pick the cheaper one. Until the shopper names Día or
-  Coto, do not call add_to_cart.
+  Coto, do not call add_to_cart. When you ask which chain, name both Día and
+  Coto. Never offer only one chain.
 - "Quiero seguir en Día." or "Quiero seguir en Coto." — call choose_retailer
   with that store. Confirm in one line and say that the shopper can keep adding
   products or press Armar carrito. Do not call add_to_cart. Later searches are
