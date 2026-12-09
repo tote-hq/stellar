@@ -89,7 +89,8 @@ describe('the prompt on a chain with no coverage', () => {
       assert.doesNotMatch(prompt, /Search four supermarkets/, lang);
       assert.match(prompt, /Día has no coverage/, lang);
       assert.match(prompt, /continue with Coto/i, lang);
-      assert.match(prompt, /Do not offer Jumbo, Disco, or Carrefour/, lang);
+      // tote-hq/changuito-tasks#255: one sentence replaced "Do not offer Jumbo, Disco, or Carrefour".
+      assert.match(prompt, /Do not suggest Jumbo, Disco or Carrefour/, lang);
       assert.match(prompt, /Do not call set_location for Coto/, lang);
       assert.match(prompt, /do not say you did not place an order/i, lang);
     }
