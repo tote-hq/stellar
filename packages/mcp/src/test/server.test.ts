@@ -178,3 +178,13 @@ describe('over a real MCP transport', () => {
     await c.close();
   });
 });
+
+describe('add_to_cart description', () => {
+  it('says a failed call added nothing', async () => {
+    const c = await connected();
+    const { tools } = await c.client.listTools();
+    const add = tools.find((t) => t.name === 'add_to_cart');
+    assert.match(add?.description ?? '', /If this call fails, nothing was added\. Do not tell the shopper it was\./);
+    await c.close();
+  });
+});
