@@ -13,9 +13,13 @@
  * server's own cache.
  */
 
+export type ShownChain = 'dia' | 'coto';
+
 export interface ShownProduct {
   skuId: string;
   name: string;
+  /** Set for a product from the Día and Coto card: the store it belongs to. */
+  chain?: ShownChain;
 }
 
 const SHOWN_CAP = 8;
@@ -34,19 +38,62 @@ export function shownProducts(raw: unknown): ShownProduct[] {
       .trim()
       .slice(0, 80);
     if (!SKU.test(skuId) || !name) continue;
-    out.push({ skuId, name });
+    const chain = (item as { chain?: unknown }).chain;
+    out.push(chain === 'dia' || chain === 'coto' ? { skuId, name, chain } : { skuId, name });
     if (out.length >= SHOWN_CAP) break;
   }
   return out;
 }
 
-/** The last product grid on screen, as the request should send it. */
-export function lastShown(blocks: { kind: string; items?: { skuId?: string; name?: string }[] }[]): ShownProduct[] {
-  let items: { skuId?: string; name?: string }[] | undefined;
+interface CompareItemLike {
+  id?: string;
+  name?: string;
+  available?: boolean;
+}
+
+/** A block as the browser holds it, narrowed to what recall reads. */
+export interface RecallBlock {
+  kind: string;
+  items?: { skuId?: string; name?: string }[];
+  status?: string;
+  chains?: ShownChain[];
+  dia?: CompareItemLike[];
+  coto?: CompareItemLike[];
+}
+
+/**
+ * What the request should send: the available items of every finished Día
+ * and Coto card, each with its store, then the last product grid. A chat
+ * whose only cards are compare cards used to send nothing, and an isolate
+ * with no transcript then told the shopper the comparison never happened.
+ * Over the cap, the grid keeps up to half the room and the newest compare
+ * items fill the rest.
+ */
+export function lastShown(blocks: RecallBlock[]): ShownProduct[] {
+  let grid: { skuId?: string; name?: string }[] | undefined;
+  const compared: { skuId?: string; name?: string; chain: ShownChain }[] = [];
+  const seen = new Set<string>();
   for (const block of blocks) {
-    if (block.kind === 'products' && block.items?.length) items = block.items;
+    if (block.kind === 'products' && block.items?.length) grid = block.items;
+    if (block.kind !== 'search_compare' || block.status === 'pending') continue;
+    const chains: ShownChain[] = block.chains?.length ? block.chains : ['dia', 'coto'];
+    for (const chain of chains) {
+      for (const item of block[chain] ?? []) {
+        if (item.available !== true || !item.id) continue;
+        const key = `${chain}:${item.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        compared.push({ skuId: item.id, name: item.name, chain });
+      }
+    }
   }
-  return shownProducts(items);
+  // The grid keeps up to half the room, so neither kind of card pushes the
+  // other out. Compare items fill the rest, newest kept.
+  const gridItems = shownProducts(grid);
+  const compare = compared.flatMap((item) => shownProducts([item]));
+  const gridRoom = compare.length ? Math.min(gridItems.length, SHOWN_CAP / 2) : SHOWN_CAP;
+  const kept = compare.slice(-(SHOWN_CAP - gridRoom));
+  return [...kept, ...gridItems.slice(0, SHOWN_CAP - kept.length)];
 }
 
 /**
@@ -65,7 +112,14 @@ export function recallPair(input: { prior: string[]; shown: ShownProduct[] }): {
     lines.push(
       'These products are already on the shopper screen. If they ask to build the cart, search each name again and add that product with add_to_cart, then get_cart_link. Do not say the conversation was empty.',
     );
-    for (const product of shown) lines.push(`- ${product.name} (sku ${product.skuId})`);
+    if (shown.some((product) => product.chain)) {
+      lines.push(
+        'Products marked dia or coto are from the Día and Coto comparison card. When the shopper asks to build the cart for a store, add only that store\'s products with add_to_cart, one per type, then get_cart_link. Do not say the comparison did not happen.',
+      );
+    }
+    for (const product of shown) {
+      lines.push(`- ${product.name} (sku ${product.skuId}${product.chain ? `, ${product.chain}` : ''})`);
+    }
   }
   return { user, assistant: lines.join('\n') };
 }
