@@ -6,6 +6,9 @@ import { AdminHeader } from './AdminHeader.tsx';
 import styles from './admin.module.css';
 import { noteKindChip, relativeAge, shortOrderId, shortWallet, visibleNotes } from '../../lib/admin/desk.ts';
 
+// Newest page first. Each entry is the `before` cursor of that page.
+const FIRST_PAGE: (string | null)[] = [null];
+
 interface Note {
   id: string;
   kind: string;
@@ -72,6 +75,10 @@ export default function AdminDesk() {
   const [attempt, setAttempt] = useState(0);
   const [copied, setCopied] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [pages, setPages] = useState<(string | null)[]>(FIRST_PAGE);
+  const [next, setNext] = useState<string | null>(null);
+  const [unreadTotal, setUnreadTotal] = useState(0);
+  const cursor = pages[pages.length - 1] ?? null;
 
   useEffect(() => {
     let stop = false;
@@ -87,7 +94,9 @@ export default function AdminDesk() {
       }
       const token = (await session.json()) as { csrf?: string };
       if (!stop && token.csrf) setCsrf(token.csrf);
-      const res = await fetch('/api/admin/notifications', { cache: 'no-store' });
+      const query = new URLSearchParams({ filter });
+      if (cursor) query.set('before', cursor);
+      const res = await fetch(`/api/admin/notifications?${query.toString()}`, { cache: 'no-store' });
       if (res.status === 401) {
         if (!stop) setExpired(true);
         return;
@@ -96,24 +105,39 @@ export default function AdminDesk() {
         if (!stop) setPhase((current) => (current === 'ready' ? current : 'error'));
         return;
       }
-      const body = (await res.json()) as { notifications?: Note[] };
+      const body = (await res.json()) as { notifications?: Note[]; unread?: number; next?: string | null };
       if (!stop) {
+        const rows = body.notifications ?? [];
         setExpired(false);
         setPhase('ready');
-        setNotes(body.notifications ?? []);
+        setNotes(rows);
+        setNext(body.next ?? null);
+        setUnreadTotal(
+          typeof body.unread === 'number' ? body.unread : rows.filter((note) => note.readAt === null).length,
+        );
       }
     };
-    void pull();
-    const timer = setInterval(() => void pull(), 3000);
+    // The next poll starts 3 s after this one settles, so a slow request
+    // never stacks up behind another.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const loop = async () => {
+      try {
+        await pull();
+      } catch {
+        if (!stop) setPhase((current) => (current === 'ready' ? current : 'error'));
+      }
+      if (!stop) timer = setTimeout(() => void loop(), 3000);
+    };
+    void loop();
     const clock = setInterval(() => setNow(Date.now()), 30_000);
     return () => {
       stop = true;
-      clearInterval(timer);
+      if (timer) clearTimeout(timer);
       clearInterval(clock);
     };
-  }, [attempt]);
+  }, [attempt, filter, cursor]);
 
-  const unread = notes.filter((note) => note.readAt === null).length;
+  const unread = unreadTotal;
   const shown = visibleNotes(notes, filter);
 
   return (
@@ -135,7 +159,11 @@ export default function AdminDesk() {
               className={styles.filter}
               data-testid="admin-filter-open"
               aria-pressed={filter === 'open'}
-              onClick={() => setFilter('open')}
+              onClick={() => {
+                setFilter('open');
+                setPages(FIRST_PAGE);
+                setPhase('loading');
+              }}
             >
               Sin atender
             </button>
@@ -144,7 +172,11 @@ export default function AdminDesk() {
               className={styles.filter}
               data-testid="admin-filter-all"
               aria-pressed={filter === 'all'}
-              onClick={() => setFilter('all')}
+              onClick={() => {
+                setFilter('all');
+                setPages(FIRST_PAGE);
+                setPhase('loading');
+              }}
             >
               Todos
             </button>
@@ -257,6 +289,7 @@ export default function AdminDesk() {
                               })
                                 .then((res) => {
                                   if (!res.ok) return;
+                                  setUnreadTotal((current) => Math.max(0, current - 1));
                                   setNotes((current) =>
                                     current.map((row) =>
                                       row.id === note.id ? { ...row, readAt: new Date().toISOString() } : row,
@@ -275,6 +308,36 @@ export default function AdminDesk() {
                 </tbody>
               </table>
             </div>
+            <nav className={`${styles.filters} ${styles.pager}`} aria-label="Páginas de pedidos">
+              <button
+                type="button"
+                className={styles.filter}
+                data-testid="admin-page-newer"
+                disabled={pages.length <= 1}
+                onClick={() => {
+                  setPages((current) => (current.length > 1 ? current.slice(0, -1) : current));
+                  setPhase('loading');
+                }}
+              >
+                Más nuevos
+              </button>
+              <span data-testid="admin-page-number" className={styles.muted} aria-live="polite">
+                Página {pages.length}
+              </span>
+              <button
+                type="button"
+                className={styles.filter}
+                data-testid="admin-page-older"
+                disabled={next === null}
+                onClick={() => {
+                  if (next === null) return;
+                  setPages((current) => [...current, next]);
+                  setPhase('loading');
+                }}
+              >
+                Más viejos
+              </button>
+            </nav>
           </div>
         </>
       )}

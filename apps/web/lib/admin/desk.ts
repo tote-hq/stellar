@@ -53,3 +53,20 @@ export function visibleNotes<T extends { readAt: string | null }>(
   if (filter === 'all') return [...notes];
   return notes.filter((note) => note.readAt === null);
 }
+
+/** Rows per Pedidos page, newest first. */
+export const PAGE_SIZE = 5;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The Pedidos page a request asks for. Filter defaults to Sin atender. A
+ * cursor that is not a notification id is dropped, so it never reaches SQL.
+ */
+export function parsePageQuery(url: string): { filter: 'open' | 'all'; before: string | null } {
+  const params = new URL(url, 'http://local').searchParams;
+  const filter = params.get('filter') === 'all' ? 'all' : 'open';
+  const raw = params.get('before');
+  const before = raw && UUID.test(raw) ? raw : null;
+  return { filter, before };
+}

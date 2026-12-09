@@ -52,6 +52,9 @@ const memoryAdmin: AdminStore = {
   async notifications() {
     return notes.map((note) => ({ ...note }));
   },
+  async notificationPage() {
+    return { notes: notes.map((note) => ({ ...note })), unread: 0, more: false };
+  },
   async markRead() {
     return undefined;
   },

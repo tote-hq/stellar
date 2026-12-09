@@ -28,6 +28,21 @@ export interface PendingPrompt {
   source: 'agent' | 'admin';
 }
 
+export interface NotePage {
+  notes: AdminNote[];
+  /** Unread notes in the whole table, whatever the filter. */
+  unread: number;
+  /** True when an older row exists past this page. */
+  more: boolean;
+}
+
+export interface NotePageQuery {
+  filter: 'open' | 'all';
+  /** Id of the last row of the previous page; null is the newest page. */
+  before: string | null;
+  limit: number;
+}
+
 export interface AdminStore {
   userByName(username: string): Promise<AdminUserRow | null>;
   failureCount(ip: string, sinceIso: string): Promise<number>;
@@ -36,6 +51,7 @@ export interface AdminStore {
   sessionByHash(tokenHash: string): Promise<{ adminId: string } | null>;
   dropSession(tokenHash: string): Promise<void>;
   notifications(): Promise<AdminNote[]>;
+  notificationPage(query: NotePageQuery): Promise<NotePage>;
   markRead(id: string): Promise<void>;
   openPrompt(input: {
     orderId: string;
@@ -47,6 +63,25 @@ export interface AdminStore {
   pendingPrompt(orderId: string): Promise<PendingPrompt | null>;
   answerPrompt(orderId: string, answer: string): Promise<boolean>;
   notifyOnce(kind: string, orderId: string, body: string): Promise<void>;
+}
+
+function toNote(row: unknown): AdminNote {
+  const item = row as {
+    id: string;
+    kind: string;
+    order_id: string | null;
+    body: string;
+    created_at: Date | string;
+    read_at: Date | string | null;
+  };
+  return {
+    id: item.id,
+    kind: item.kind,
+    orderId: item.order_id,
+    body: item.body,
+    createdAt: new Date(item.created_at).toISOString(),
+    readAt: item.read_at ? new Date(item.read_at).toISOString() : null,
+  };
 }
 
 const postgresStore: AdminStore = {
@@ -90,24 +125,34 @@ const postgresStore: AdminStore = {
         from admin_notification
        order by created_at desc
        limit 50`;
-    return rows.map((row) => {
-      const item = row as {
-        id: string;
-        kind: string;
-        order_id: string | null;
-        body: string;
-        created_at: Date | string;
-        read_at: Date | string | null;
-      };
-      return {
-        id: item.id,
-        kind: item.kind,
-        orderId: item.order_id,
-        body: item.body,
-        createdAt: new Date(item.created_at).toISOString(),
-        readAt: item.read_at ? new Date(item.read_at).toISOString() : null,
-      };
-    });
+    return rows.map(toNote);
+  },
+  async notificationPage({ filter, before, limit }) {
+    if (!hasDatabase()) return { notes: [], unread: 0, more: false };
+    const sql = db();
+    const open = filter === 'open' ? sql`and n.read_at is null` : sql``;
+    // An unknown cursor id makes the subselect null, so the comparison is
+    // null and the page is empty: never the first page again.
+    const after = before
+      ? sql`and (n.created_at, n.id) < (select c.created_at, c.id from admin_notification c where c.id = ${before})`
+      : sql``;
+    // One statement: the unread count, the page, and one extra row for
+    // `more`. The left join keeps the count row when the page is empty.
+    const rows = await sql`
+      with u as (
+        select count(*)::int as unread from admin_notification where read_at is null
+      ), p as (
+        select n.id, n.kind, n.order_id, n.body, n.created_at, n.read_at
+          from admin_notification n
+         where true ${open} ${after}
+         order by n.created_at desc, n.id desc
+         limit ${limit + 1}
+      )
+      select u.unread, p.* from u left join p on true
+       order by p.created_at desc, p.id desc`;
+    const unread = Number((rows[0] as { unread?: number } | undefined)?.unread ?? 0);
+    const found = rows.filter((row) => (row as { id: string | null }).id !== null);
+    return { notes: found.slice(0, limit).map(toNote), unread, more: found.length > limit };
   },
   async markRead(id) {
     await db()`update admin_notification set read_at = now() where id = ${id} and read_at is null`;
