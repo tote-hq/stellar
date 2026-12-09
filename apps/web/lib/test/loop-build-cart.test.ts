@@ -240,6 +240,20 @@ describe('Armar records the named chain', { concurrency: false }, () => {
     assert.equal(cache.cotoRealDia !== undefined, true);
   });
 
+  it('an add before a chain is chosen is refused and says to tell the shopper nothing was added', async () => {
+    begin();
+    world.script = [tools([use('add1', 'add_to_cart', addInput(COTO_ID))])];
+    const { runTurn } = await import('../agent/loop.ts');
+    const cache = comparisonCache();
+    const turn = { messages: [], cache };
+    await runTurn(session(), turn, 'Agregá el más barato de cada uno', () => undefined);
+
+    assert.equal(world.calls.some((call) => call.name === 'add_to_cart'), false);
+    const refused = resultBlocks(turn.messages).find((block) => block.tool_use_id === 'add1');
+    assert.equal(refused?.is_error, true);
+    assert.match(JSON.stringify(refused?.content), /Nothing was added\. Tell the shopper nothing was added yet\./);
+  });
+
   it('a same-hop add_to_cart then choose_retailer pair is not refused', async () => {
     begin();
     world.script = [

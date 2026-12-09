@@ -265,7 +265,7 @@ function refusedCartCall(
   if (cartWriteNeedsChoice(ctx.dual, ctx.order)) {
     return toolError(
       use.id,
-      'Ask the shopper to pick Día or Coto before adding to the cart. Call choose_retailer with the store they name. Nothing was added.',
+      'Ask the shopper to pick Día or Coto before adding to the cart. Call choose_retailer with the store they name. Nothing was added. Tell the shopper nothing was added yet.',
     );
   }
   if (ctx.order !== 'dia' && ctx.order !== 'coto') return undefined;
@@ -275,7 +275,7 @@ function refusedCartCall(
   if (!foreign.length) return undefined;
   return toolError(
     use.id,
-    `${foreign.join(', ')} is from the other supermarket. A ${ctx.order} order only takes ${ctx.order} ids. Nothing was added.`,
+    `${foreign.join(', ')} is from the other supermarket. A ${ctx.order} order only takes ${ctx.order} ids. Nothing was added. Tell the shopper nothing was added yet.`,
   );
 }
 

@@ -244,7 +244,8 @@ export function registerCatalogTools(
       description:
         'Add one or more SKUs to the cart, creating it on first use. Use the sku and seller from ' +
         'search_products. This does not buy anything. Returns the cart as it now stands, so the ' +
-        'caller never has to re-read it to know what changed.',
+        'caller never has to re-read it to know what changed. If this call fails, nothing was ' +
+        'added. Do not tell the shopper it was.',
       inputSchema: {
         items: z
           .array(

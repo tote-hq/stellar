@@ -72,3 +72,18 @@ describe('Coto-only prompt', () => {
     }
   });
 });
+
+describe('no claimed action before a tool result', () => {
+  for (const name of ['es', 'en'] as const) {
+    const prompt = changuitoPrompt(name);
+    it(`${name}: never announces an add or a price before the result`, () => {
+      assert.match(prompt, /never say that something was added, removed or changed/);
+    });
+    it(`${name}: reports what did not happen when a tool fails`, () => {
+      assert.match(prompt, /Never describe the\s+attempted action as done/);
+    });
+    it(`${name}: asks the chain for "the cheapest" and does not add`, () => {
+      assert.match(prompt, /"the cheapest" before a chain is chosen: ask Día or Coto[\s\S]*?Do not call add_to_cart\./);
+    });
+  }
+});
