@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { track } from './analytics';
-import { lastShown } from './chat-recall';
+import { lastShown, recentExchanges } from './chat-recall';
 import {
   applyCartAddReply,
   applyEvent,
@@ -113,8 +113,11 @@ export function useChat(auth?: UseChatAuth) {
   const said = useRef<string[]>([]);
   /** The last product grid, so a new isolate can build the cart the shopper is looking at. */
   const shown = useRef<{ skuId: string; name: string }[]>([]);
+  /** Lines with their replies, so a new isolate does not redo a finished request. */
+  const exchanges = useRef<{ user: string; assistant: string }[]>([]);
   useEffect(() => {
     shown.current = lastShown(state.blocks);
+    exchanges.current = recentExchanges(state.blocks);
   }, [state.blocks]);
   const abort = useRef<AbortController | null>(null);
   /** Sync lock — React state alone still lets a double-Enter race a second fetch. */
@@ -146,11 +149,13 @@ export function useChat(auth?: UseChatAuth) {
       const prior = said.current.slice(-6);
       said.current = [...said.current, text].slice(-6);
       const onScreen = shown.current;
+      const earlier = exchanges.current;
       const body: ChatRequest = {
         sessionId: sessionId.current,
         message: text,
         snapshot: snapshot.current,
         ...(prior.length ? { prior } : {}),
+        ...(earlier.length ? { exchanges: earlier } : {}),
         ...(onScreen.length ? { shown: onScreen } : {}),
         ...(authRef.current.network ? { network: authRef.current.network } : {}),
         ...(authRef.current.lang ? { lang: authRef.current.lang } : {}),
@@ -358,6 +363,7 @@ export function useChat(auth?: UseChatAuth) {
     snapshot.current = chat.snapshot ?? undefined;
     said.current = chat.blocks.flatMap((b) => (b.kind === 'user' ? [b.text] : [])).slice(-6);
     shown.current = lastShown(chat.blocks);
+    exchanges.current = recentExchanges(chat.blocks);
     setLoginRequired(false);
     setState({
       blocks: chat.blocks,
@@ -374,6 +380,7 @@ export function useChat(auth?: UseChatAuth) {
     snapshot.current = undefined;
     said.current = [];
     shown.current = [];
+    exchanges.current = [];
     setLoginRequired(false);
     setState(initialState);
   }, []);
