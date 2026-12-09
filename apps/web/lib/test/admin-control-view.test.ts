@@ -44,6 +44,18 @@ describe('admin control view', () => {
     }
   });
 
+  it('says the job waits for the shopper in needs_shopper, with nothing to click', () => {
+    const view = controlView({ control: 'human', phase: 'needs_shopper' }, false);
+    assert.equal(view.badge, 'Espera al cliente');
+    assert.equal(view.tone, null);
+    assert.match(view.note ?? '', /cliente tiene que responder/);
+    assert.equal(view.buttons.length, 2);
+    for (const button of view.buttons) assert.equal(button.enabled, false);
+    const pending = controlView({ control: 'human', phase: 'needs_shopper' }, true);
+    assert.equal(pending.note, 'Cambiando el control…');
+    for (const button of pending.buttons) assert.equal(button.enabled, false);
+  });
+
   it('human outside needs_human disables Devolver al agente', () => {
     const view = controlView({ control: 'human', phase: 'shop' }, false);
     const hand = view.buttons.find((button) => button.label === 'Devolver al agente');
