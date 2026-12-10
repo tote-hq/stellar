@@ -11,12 +11,14 @@ import { MISSING_CITY_COPY, cotoShopperBody } from './coto-real.ts';
 import { fulfillmentFor, operatorAvailable, storedFulfillmentRunnable } from './mode.ts';
 import {
   acquire,
+  queuePosition,
   release,
   reportedSnapshot,
   hydrateReported,
   type AcquireResult,
 } from './operator-pool.ts';
 import { fetchOperatorAccountIds, startCotoRealJob, type CotoRealDelivery, type SandboxItem } from './sandbox.ts';
+import { baseFor, instanceUrls } from './sandbox-instances.ts';
 import { checkoutStore, type CheckoutRecord } from './store.ts';
 
 type EscrowOrder = { buyer: string; status: string; amount: bigint; basketHash: string; deadline?: number };
@@ -109,7 +111,7 @@ function ticketCentavos(rec: CheckoutRecord): number {
 }
 
 async function reportedIds(): Promise<readonly string[]> {
-  if ((process.env.SANDBOX_URL ?? '').trim()) {
+  if (instanceUrls().length > 0) {
     try {
       const ids = await fetchOperatorAccountIds();
       await hydrateReported(ids);
@@ -169,6 +171,19 @@ async function applyHold(rec: CheckoutRecord, result: AcquireResult): Promise<Re
 }
 
 async function launchCotoJob(rec: CheckoutRecord, city: string): Promise<Response> {
+  // A claimed account with no instance stays queued. Nothing is posted and nothing is charged.
+  // No configured instance at all keeps the previous start path (the test stub, or the single URL check inside the job).
+  if (rec.operatorAccountId && instanceUrls().length > 0) {
+    const base = await baseFor(rec.operatorAccountId);
+    if (!base) {
+      rec.operatorQueuedAt = rec.operatorQueuedAt ?? Date.now();
+      await checkoutStore().set(rec);
+      const position = await queuePosition('coto', rec.orderId);
+      return Response.json(cotoShopperBody(rec, 'shopping', null, null, position ?? undefined), {
+        headers: { 'cache-control': 'no-store' },
+      });
+    }
+  }
   const items = await sandboxItems(rec.lines);
   try {
     const goods = ticketCentavos(rec);

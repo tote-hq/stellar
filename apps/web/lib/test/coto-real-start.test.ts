@@ -343,6 +343,76 @@ describe('coto real start', () => {
       await clearOperatorFixtures();
     }
   });
+
+  it('no instance for the claimed account keeps the order queued and charges nothing', async () => {
+    const orderId = 'c4'.repeat(32);
+    const refunds: string[] = [];
+    const fetched: string[] = [];
+    const originalFetch = globalThis.fetch;
+    process.env.SANDBOX_URLS = 'https://one.example,https://two.example';
+    process.env.SANDBOX_TOKEN = 'tok';
+    delete process.env.SANDBOX_URL;
+    delete process.env.DATABASE_URL;
+    const { __resetOperatorPoolForTests, __seedOperatorAccountForTests } = await import('../checkout/operator-pool.ts');
+    const { __setConfigForTests } = await import('../config.ts');
+    __resetOperatorPoolForTests();
+    __setConfigForTests({
+      checkout: {
+        coto: { mode: 'operator' },
+        caps: { coto: { per_order_centavos: 100_000_000, daily_centavos: 100_000_000 } },
+      },
+    });
+    __seedOperatorAccountForTests({
+      id: 'coto-2',
+      chain: 'coto',
+      status: 'busy',
+      currentOrder: orderId,
+      pausedReason: null,
+      lockedAt: Date.now(),
+      spentOn: null,
+      spentCentavos: 0,
+    });
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      fetched.push(url);
+      if (url.endsWith('/accounts')) {
+        const ids = url.startsWith('https://one.example') ? ['coto-1'] : [];
+        return Response.json({ ids });
+      }
+      return Response.json({ job_id: 'should-not-start' });
+    };
+    const { startCotoRealCheckout, __setCotoRealStartForTests } = await import('../checkout/coto-real-start.ts');
+    __setCotoRealStartForTests({
+      readOrder: async () => openOrder(),
+      catalog: async () => null,
+      refund: async (id) => {
+        refunds.push(id);
+        return 'sig';
+      },
+    });
+    try {
+      const rec = recordFor(orderId);
+      const res = await startCotoRealCheckout(rec, 'sig');
+      assert.equal(res.status, 200);
+      const body = await res.json() as { stage?: string; error?: string | null };
+      assert.equal(body.stage, 'shopping');
+      assert.equal(body.error ?? null, null);
+      assert.equal(rec.jobId, undefined);
+      assert.equal(typeof rec.operatorQueuedAt, 'number');
+      assert.equal(rec.outcome, undefined);
+      assert.deepEqual(refunds, []);
+      assert.equal(fetched.some((url) => url.includes('/jobs')), false);
+      const stored = await checkoutStore().get(orderId);
+      assert.equal(stored?.jobId, undefined);
+      assert.equal(stored?.outcome, undefined);
+      assert.equal(typeof stored?.operatorQueuedAt, 'number');
+    } finally {
+      globalThis.fetch = originalFetch;
+      delete process.env.SANDBOX_URLS;
+      delete process.env.SANDBOX_TOKEN;
+      await clearOperatorFixtures();
+    }
+  });
 });
 
 function recordFor(orderId: string, over: Partial<CheckoutRecord> = {}): CheckoutRecord {

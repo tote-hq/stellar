@@ -72,4 +72,31 @@ describe('admin viewer frame-src', () => {
     const bare = adminDocumentCsp({ NODE_ENV: 'production' });
     assert.equal(bare.includes('sandbox.example'), false);
   });
+
+  it('admin frame-src lists every instance origin', () => {
+    const admin = adminDocumentCsp({
+      NODE_ENV: 'production',
+      SANDBOX_URLS: 'https://one.example/v1, https://two.example',
+      SANDBOX_URL: 'https://ignored.example',
+    });
+    const frame = admin.split(';').find((part) => part.trim().startsWith('frame-src')) ?? '';
+    assert.match(frame, /https:\/\/one\.example(?![\w.-])/);
+    assert.match(frame, /https:\/\/two\.example(?![\w.-])/);
+    assert.equal(frame.includes('one.example/v1'), false);
+    assert.equal(frame.includes('ignored.example'), false);
+    assert.equal(admin.split('frame-src').length - 1, 1);
+    const shopper = appContentSecurityPolicy('production', none);
+    assert.equal(shopper.includes('one.example'), false);
+    assert.equal(shopper.includes('two.example'), false);
+  });
+
+  it('a non-https instance is left out', () => {
+    const admin = adminDocumentCsp({
+      NODE_ENV: 'development',
+      SANDBOX_URLS: 'https://one.example, http://insecure.example:8081',
+    });
+    const frame = admin.split(';').find((part) => part.trim().startsWith('frame-src')) ?? '';
+    assert.match(frame, /https:\/\/one\.example(?![\w.-])/);
+    assert.equal(frame.includes('insecure.example'), false);
+  });
 });
