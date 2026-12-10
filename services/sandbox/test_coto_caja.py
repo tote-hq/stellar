@@ -3,7 +3,7 @@
 import asyncio
 import unittest
 
-from coto_caja import advance_to_cvv
+from coto_caja import advance_to_cvv, caja_slot_ready
 
 _CAJA = "https://www.coto.com.ar/caja/"
 _PICKUP = "FORMA DE ENTREGA\nRetiro programado\n"
@@ -65,6 +65,8 @@ class Loc:
             if page.step != "pago" or not page.forp_checked:
                 return 0
             return page.forp_count
+        if self.selector == "#datepicker" and page.picker_count is not None:
+            return page.picker_count
         return 1 if self._visible() else 0
 
     async def wait_for(self, state="visible", timeout=None):
@@ -97,6 +99,8 @@ class Loc:
     async def input_value(self):
         self.page.events.append(("value", self.selector))
         if self.selector == "#datepicker":
+            if self.page.late_dates:
+                return self.page.late_dates.pop(0)
             return self.page.date
         if self.selector == "#securityCodeField":
             self.page.forbid("fill", self.selector)
@@ -191,6 +195,8 @@ class Page:
         self.forbidden = []
         self.roles = []
         self.saw_cvv = False
+        self.late_dates = []
+        self.picker_count = None
 
     def forbid(self, action, target):
         self.forbidden.append((action, target))
@@ -274,6 +280,40 @@ class CotoCajaTest(unittest.TestCase):
         out = _run(page)
         self.assertEqual(out, {"needs_human": True, "reason": "caja_slot_missing"})
         self.assertEqual(page.clicks, [])
+
+    def test_slot_filled_after_two_reads_is_waited_for(self):
+        page = Page()
+        page.late_dates = ["", ""]
+        out = _run(page)
+        self.assertEqual(out, {"ok": True, "at": "cvv"})
+        self.assertEqual([e for e in page.events if e == ("value", "#datepicker")], [("value", "#datepicker")] * 3)
+        self.assertNotIn("Confirmar Pago", page.clicks)
+
+    def test_caja_slot_ready_is_false_without_the_datepicker(self):
+        page = Page()
+        page.picker_count = 0
+        self.assertFalse(asyncio.run(caja_slot_ready(page)))
+        self.assertNotIn(("value", "#datepicker"), page.events)
+        self.assertNotIn(("index", "#datepickerRangoHorario"), page.events)
+
+    def test_caja_slot_ready_is_true_with_date_and_slot(self):
+        page = Page()
+        page.picker_count = 1
+        self.assertTrue(asyncio.run(caja_slot_ready(page)))
+        page = Page(slot_index=-1)
+        page.picker_count = 1
+        self.assertFalse(asyncio.run(caja_slot_ready(page)))
+
+    def test_poll_checkout_waits_until_the_slot_is_ready(self):
+        from coto_live import LiveCotoDriver
+
+        page = Page(date="")
+        page.picker_count = 1
+        driver = LiveCotoDriver(page, "ops-user", "ops-secret")
+        self.assertEqual(asyncio.run(driver.poll("checkout")), {"waiting": True})
+        page.date = "10/12/2026"
+        self.assertEqual(asyncio.run(driver.poll("checkout")), {"cleared": True})
+        self.assertNotIn(("goto", _CAJA), page.events)
 
     def test_no_saved_card_is_card_missing(self):
         page = Page(forp_count=0)
