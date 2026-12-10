@@ -1042,6 +1042,17 @@ def reported_account_ids(env=None) -> list[str]:
     return ids
 
 
+def _crash_line(exc: BaseException) -> str:
+    """Class and innermost frame only. The message can carry page text or values."""
+    tb = exc.__traceback__
+    where = "unknown"
+    while tb is not None:
+        frame = tb.tb_frame
+        where = f"{os.path.basename(frame.f_code.co_filename)}:{tb.tb_lineno} in {frame.f_code.co_name}"
+        tb = tb.tb_next
+    return f"coto-pay crash={type(exc).__name__} at={where}"
+
+
 async def coto_real_worker(job: dict) -> None:
     """Railway entry. Live browser only when COTO_REAL_LIVE=1. Otherwise the lock is refunded."""
     env = os.environ
@@ -1072,7 +1083,8 @@ async def coto_real_worker(job: dict) -> None:
             origin=env.get("SANDBOX_PUBLIC_URL") or "https://sandbox.local",
         )
         job.update(status=out["status"], phase=out["phase"], result=out["result"])
-    except Exception:
+    except Exception as exc:
+        print(_crash_line(exc), flush=True)
         print("phase=login code=ops_unavailable", flush=True)
         job.update(**_fail(job.get("phase") or "login", "ops_unavailable", []))
     finally:

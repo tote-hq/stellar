@@ -25,6 +25,17 @@ def _stop(reason: str, **extra) -> dict:
     return out
 
 
+async def _click(locator) -> bool:
+    """False when the click does not land. A Playwright timeout must not crash the job."""
+    try:
+        await locator.click()
+    except AssertionError:
+        raise
+    except Exception:
+        return False
+    return True
+
+
 async def _visible(locator, timeout_ms: int) -> bool:
     # Playwright's TimeoutError is not the builtin, so a timeout and a missing
     # node both arrive as Exception. AssertionError is the test double refusing
@@ -108,7 +119,8 @@ async def advance_to_cvv(page, fulfillment: str) -> dict:
         return _stop("caja_slot_missing")
 
     siguiente = page.get_by_role("link", name="Siguiente", exact=True)
-    await siguiente.click()
+    if not await _click(siguiente):
+        return _stop("caja_step_timeout", step="entrega")
 
     forp = page.locator("input[name=forp]")
     if not await _visible(forp.first, _STEP_MS):
@@ -130,10 +142,11 @@ async def advance_to_cvv(page, fulfillment: str) -> dict:
         raise
     except Exception:
         chosen = 0
-    if not chosen:
-        await forp.first.click()
+    if not chosen and not await _click(forp.first):
+        return _stop("caja_step_timeout", step="pago")
 
-    await siguiente.click()
+    if not await _click(siguiente):
+        return _stop("caja_step_timeout", step="pago")
 
     cuotas = page.locator("app-payment-plan-info select")
     if not await _visible(cuotas, _STEP_MS):
@@ -149,7 +162,8 @@ async def advance_to_cvv(page, fulfillment: str) -> dict:
         except Exception:
             return _stop("caja_step_timeout", step="cuotas")
 
-    await siguiente.click()
+    if not await _click(siguiente):
+        return _stop("caja_step_timeout", step="cuotas")
 
     if not await _visible(page.locator("#securityCodeField"), _STEP_MS):
         return _stop("caja_step_timeout", step="cvv")
