@@ -36,6 +36,8 @@ from coto_shop import empty_cart as _empty_operator_cart, line_added, open_resul
 
 _COTO_PREFIX = "https://www.coto.com.ar/"
 _ADD_WAIT_MS = 10_000
+_DETAIL = "app-product-detail"
+_MAIN_ADD = "article product-add-show-remove"
 LOGIN_FORM_MS = 15_000
 # Exact cart labels only. A word boundary after Agregar also matches
 # "Agregar a favoritos" and "Agregar a mi lista".
@@ -802,13 +804,25 @@ class LiveCotoDriver:
                     # The product page is what can be missing an add control.
                     self._pending_line = line
                     return {"needs_human": True}
-            add = self.page.get_by_role("button", name=_ADD_BUTTON)
-            try:
-                await add.first.wait_for(state="visible", timeout=_ADD_WAIT_MS)
-            except Exception:
+            add = await self._detail_add(line)
+            if add == "no_add":
+                # The ordered product's page, with no Agregar: not sold here now.
                 return _sku_rejected(line)
-            await add.first.click()
-            # `.first` is the Agregar inside app-product-detail on the product page.
+            if add is None and line and not _is_name_search(target):
+                # A catalog URL can land on the home page. Look the name up once.
+                fallback = search_url(line)
+                if fallback:
+                    await self.page.goto(fallback, wait_until="domcontentloaded")
+                    await self._clear_delivery_overlays({})
+                    if await open_result(self.page, line):
+                        add = await self._detail_add(line)
+                        if add == "no_add":
+                            return _sku_rejected(line)
+            if add is None:
+                # Never a page-wide Agregar: on the home page that is a carousel card.
+                self._pending_line = line
+                return {"needs_human": True, "reason": "product_page_missing"}
+            await add.click()
             confirmed = await line_added(self.page, line)
             if confirmed is None:
                 return {"needs_human": True, "reason": "cart_api_unavailable"}
@@ -818,6 +832,34 @@ class LiveCotoDriver:
             if key:
                 self._added.add(key)
         return {"ok": True}
+
+    async def _detail_add(self, line: str):
+        """The ordered product's own Agregar, "no_add", or None.
+
+        None: no product page, or the page is another product's.
+        "no_add": the ordered product's page, with no Agregar on it.
+
+        `app-product-detail` also holds the related-products carousel, and
+        each card there has an Agregar. Only the button in the product's
+        `article` counts, and only when the page's h1 is the ordered name.
+        """
+        detail = self.page.locator(_DETAIL).first
+        try:
+            await detail.wait_for(state="visible", timeout=_ADD_WAIT_MS)
+        except Exception:
+            return None
+        try:
+            title = await detail.locator("h1").first.inner_text()
+        except Exception:
+            return None
+        if not line or _norm_name(str(title or "")) != _norm_name(line):
+            return None
+        add = detail.locator(_MAIN_ADD).get_by_role("button", name=_ADD_BUTTON).first
+        try:
+            await add.wait_for(state="visible", timeout=_ADD_WAIT_MS)
+        except Exception:
+            return "no_add"
+        return add
 
     async def checkout(self) -> dict:
         result = await advance_to_cvv(self.page, self._fulfillment)
