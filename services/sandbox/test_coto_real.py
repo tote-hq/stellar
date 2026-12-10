@@ -848,38 +848,41 @@ class CotoRealPostTest(unittest.IsolatedAsyncioTestCase):
             mode="coto_real",
             fulfillment="pickup",
             city="CABA",
+            account_id="coto-1",
         )
-        created = await create(no_card)
-        self.assertIn("job_id", created)
-        stored = jobs[created["job_id"]]
-        self.assertEqual(stored["mode"], "coto_real")
-        self.assertNotIn("card", stored)
+        with patch.dict(os.environ, {"COTO_OPS_USER": "ops-user", "COTO_OPS_PASSWORD": "ops-pass"}):
+            created = await create(no_card)
+            self.assertIn("job_id", created)
+            stored = jobs[created["job_id"]]
+            self.assertEqual(stored["mode"], "coto_real")
+            self.assertNotIn("card", stored)
 
-        sent = "0000000000000001"
-        with_card = JobIn(
-            order_id="order-discard-card-128",
-            items=[{"name": "Leche", "quantity": 1, "sku": "1"}],
-            mode="coto_real",
-            fulfillment="pickup",
-            city="CABA",
-            card={
-                "pan": sent,
-                "cvv": "000",
-                "exp_month": "01",
-                "exp_year": "30",
-                "holder": "SENTINEL",
-                "kind": "debit",
-            },
-        )
-        created2 = await create(with_card)
-        stored2 = jobs[created2["job_id"]]
-        self.assertNotEqual(created2["job_id"], created["job_id"])
-        self.assertNotIn("card", stored2)
-        blob = json.dumps(stored2)
-        self.assertNotIn(sent, blob)
-        self.assertNotIn("SENTINEL", blob)
-        jobs.pop(created["job_id"], None)
-        jobs.pop(created2["job_id"], None)
+            sent = "0000000000000001"
+            with_card = JobIn(
+                order_id="order-discard-card-128",
+                items=[{"name": "Leche", "quantity": 1, "sku": "1"}],
+                mode="coto_real",
+                fulfillment="pickup",
+                city="CABA",
+                account_id="coto-1",
+                card={
+                    "pan": sent,
+                    "cvv": "000",
+                    "exp_month": "01",
+                    "exp_year": "30",
+                    "holder": "SENTINEL",
+                    "kind": "debit",
+                },
+            )
+            created2 = await create(with_card)
+            stored2 = jobs[created2["job_id"]]
+            self.assertNotEqual(created2["job_id"], created["job_id"])
+            self.assertNotIn("card", stored2)
+            blob = json.dumps(stored2)
+            self.assertNotIn(sent, blob)
+            self.assertNotIn("SENTINEL", blob)
+            jobs.pop(created["job_id"], None)
+            jobs.pop(created2["job_id"], None)
 
     async def test_a_catalog_url_is_kept_and_a_missing_one_is_left_out(self):
         from server import JobIn, create, jobs
@@ -893,8 +896,10 @@ class CotoRealPostTest(unittest.IsolatedAsyncioTestCase):
             mode="coto_real",
             fulfillment="pickup",
             city="CABA",
+            account_id="coto-1",
         )
-        created = await create(body)
+        with patch.dict(os.environ, {"COTO_OPS_USER": "ops-user", "COTO_OPS_PASSWORD": "ops-pass"}):
+            created = await create(body)
         try:
             stored = jobs[created["job_id"]]
             self.assertEqual(stored["items"][0]["url"], "https://www.coto.com.ar/product/leche")
@@ -913,6 +918,7 @@ class CotoRealPostTest(unittest.IsolatedAsyncioTestCase):
             "mode": "coto_real",
             "fulfillment": "pickup",
             "city": "CABA",
+            "account_id": "coto-1",
         }
         with self.assertRaises(ValidationError):
             JobIn(order_id="order-wait-low-226", operator_wait_ms=60_000, **base)
@@ -920,18 +926,19 @@ class CotoRealPostTest(unittest.IsolatedAsyncioTestCase):
             JobIn(order_id="order-wait-high-226", operator_wait_ms=7_200_000, **base)
 
         body = JobIn(order_id="order-wait-ok-226", operator_wait_ms=45 * 60_000, **base)
-        created = await create(body)
-        try:
-            self.assertEqual(jobs[created["job_id"]]["operator_wait_ms"], 45 * 60_000)
-        finally:
-            jobs.pop(created["job_id"], None)
+        with patch.dict(os.environ, {"COTO_OPS_USER": "ops-user", "COTO_OPS_PASSWORD": "ops-pass"}):
+            created = await create(body)
+            try:
+                self.assertEqual(jobs[created["job_id"]]["operator_wait_ms"], 45 * 60_000)
+            finally:
+                jobs.pop(created["job_id"], None)
 
-        missing = JobIn(order_id="order-wait-absent-226", **base)
-        created_missing = await create(missing)
-        try:
-            self.assertNotIn("operator_wait_ms", jobs[created_missing["job_id"]])
-        finally:
-            jobs.pop(created_missing["job_id"], None)
+            missing = JobIn(order_id="order-wait-absent-226", **base)
+            created_missing = await create(missing)
+            try:
+                self.assertNotIn("operator_wait_ms", jobs[created_missing["job_id"]])
+            finally:
+                jobs.pop(created_missing["job_id"], None)
 
 
 @unittest.skipUnless(_sandbox_deps(), "sandbox dependencies are not installed; uv run python -m unittest")

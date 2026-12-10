@@ -269,11 +269,20 @@ async def accounts() -> dict:
 
 @app.post("/accounts/{account_id}/session", dependencies=[Depends(auth)])
 async def open_account_session(account_id: str) -> dict:
-    """Open that account's screen. 409 when the profile lock is already held."""
+    """Open that account's screen.
+
+    409 when this instance does not report the account, or the profile lock is held.
+    """
     from account_session import InvalidAccount, ScreenUnavailable, SessionHeld, open_session
+    from coto_real import reported_account_ids
+
+    asked = account_id.strip().lower()
+    if asked not in reported_account_ids():
+        print("POST /accounts/session rejected coto_real field=account", flush=True)
+        raise HTTPException(409, "account_not_here")
 
     try:
-        return await open_session(account_id)
+        return await open_session(asked)
     except InvalidAccount:
         raise HTTPException(422, "invalid account") from None
     except SessionHeld:
@@ -350,6 +359,13 @@ async def create(body: JobIn) -> dict:
         await queue.put(job_id)
         return {"job_id": job_id}
     if body.mode == 'coto_real':
+        # This instance only runs an account it reports. A missing id is not coto-1.
+        from coto_real import reported_account_ids
+
+        account_id = (body.account_id or "").strip().lower()
+        if account_id not in reported_account_ids():
+            print("POST /jobs rejected coto_real field=account", flush=True)
+            raise HTTPException(409, "account_not_here")
         home = body.fulfillment != 'pickup'
         city = (body.city or '').strip() or (body.delivery.city.strip() if body.delivery else '')
         if body.shopper is not None or (home and body.delivery is None) or not city:
@@ -366,9 +382,7 @@ async def create(body: JobIn) -> dict:
             "city": city,
             "delivery": body.delivery.model_dump() if body.delivery else None,
         }
-        account_id = (body.account_id or "").strip().lower()
-        if account_id and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", account_id):
-            jobs[job_id]["account_id"] = account_id
+        jobs[job_id]["account_id"] = account_id
         if body.cap_remaining_centavos is not None:
             jobs[job_id]["cap_remaining_centavos"] = body.cap_remaining_centavos
         if body.approved_goods_centavos is not None:
