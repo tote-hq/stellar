@@ -128,6 +128,8 @@ class Loc:
         self.page.events.append(("click", label))
         if label == "Confirmar Pago":
             return None
+        if self.page.stuck_click == (label, self.page.step):
+            raise Exception("Timeout 30000ms exceeded.")
         if self.selector == "Siguiente":
             self.page.advance()
             return None
@@ -197,6 +199,7 @@ class Page:
         self.saw_cvv = False
         self.late_dates = []
         self.picker_count = None
+        self.stuck_click = None
 
     def forbid(self, action, target):
         self.forbidden.append((action, target))
@@ -348,6 +351,25 @@ class CotoCajaTest(unittest.TestCase):
         for step, cfg in cases.items():
             with self.subTest(step=step):
                 page = Page(**cfg)
+                out = _run(page)
+                self.assertEqual(
+                    out,
+                    {"needs_human": True, "reason": "caja_step_timeout", "step": step},
+                )
+                self.assertNotIn("Confirmar Pago", page.clicks)
+                self.assertFalse(page.saw_cvv)
+
+    def test_a_click_that_never_lands_stops_on_its_step(self):
+        cases = {
+            ("Siguiente", "entrega"): ({}, "entrega"),
+            ("forp", "pago"): ({"forp_checked": False}, "pago"),
+            ("Siguiente", "pago"): ({}, "pago"),
+            ("Siguiente", "cuotas"): ({}, "cuotas"),
+        }
+        for stuck, (cfg, step) in cases.items():
+            with self.subTest(stuck=stuck):
+                page = Page(**cfg)
+                page.stuck_click = stuck
                 out = _run(page)
                 self.assertEqual(
                     out,

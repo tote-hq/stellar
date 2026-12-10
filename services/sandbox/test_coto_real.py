@@ -408,6 +408,31 @@ class CotoRealTest(unittest.TestCase):
         self.assertEqual(job["result"]["code"], "ops_unavailable")
         self.assertIsNone(job["result"]["store_order_id"])
 
+    def test_worker_crash_logs_class_and_frame_without_the_message(self):
+        import io
+        import os
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        from coto_real import coto_real_worker
+
+        async def crashing_run_live(*_args, **_kwargs):
+            raise RuntimeError("secret-ish text")
+
+        job = {"job_id": "job-crash", "items": [{"name": "Leche", "sku": "1"}]}
+        env = {"COTO_REAL_LIVE": "1", "COTO_OPS_USER": "ops-user", "COTO_OPS_PASSWORD": "ops-secret"}
+        buf = io.StringIO()
+        with patch.dict(os.environ, env, clear=False):
+            with patch("coto_live.run_live", crashing_run_live):
+                with redirect_stdout(buf):
+                    asyncio.run(coto_real_worker(job))
+        text = buf.getvalue()
+        self.assertIn("coto-pay crash=RuntimeError at=test_coto_real.py:", text)
+        self.assertIn("in crashing_run_live", text)
+        self.assertNotIn("secret-ish", text)
+        self.assertNotIn("ops-secret", text)
+        self.assertEqual(job["result"]["code"], "ops_unavailable")
+
     def test_live_off_never_calls_run_live(self):
         import os
         from unittest.mock import patch
