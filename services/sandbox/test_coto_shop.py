@@ -75,6 +75,10 @@ class _Item:
         self.row = row
 
     def locator(self, selector):
+        if selector == "h3.nombre-producto":
+            if "title" not in self.row:
+                return _Link([])
+            return _Link([{**self.row, "name": self.row["title"]}])
         if "/_/R-" not in selector:
             return _Link([])
         return _Link([self.row])
@@ -133,6 +137,25 @@ class OpenResultTest(unittest.IsolatedAsyncioTestCase):
             {"name": "Yerba Playadito 500g", "href": "https://www.coto.com.ar/yerba-500/_/R-4"},
         ])
         self.assertFalse(await open_result(page, "yerba"))
+        self.assertEqual(page.gotos, [])
+
+    async def test_open_result_reads_the_card_title_when_the_link_has_no_text(self):
+        page = SearchPage([
+            {"name": "", "title": "Leche La Serenísima Protein 1 Litro",
+             "href": "/productos/leche-la-serenisima-protein-1-litro-/_/R-00633499-00633499-200"},
+        ])
+        self.assertTrue(await open_result(page, "Leche La Serenísima Protein 1 Litro"))
+        self.assertEqual(
+            page.gotos,
+            ["https://www.coto.com.ar/productos/leche-la-serenisima-protein-1-litro-/_/R-00633499-00633499-200"],
+        )
+
+    async def test_open_result_skips_a_card_whose_title_is_another_product(self):
+        page = SearchPage([
+            {"name": "", "title": "Leche Protein La Serenisima 1L", "href": "https://www.coto.com.ar/a/_/R-5"},
+            {"name": "", "title": "Leche descremada larga vida", "href": "https://www.coto.com.ar/b/_/R-6"},
+        ])
+        self.assertFalse(await open_result(page, "Leche La Serenísima Protein 1 Litro"))
         self.assertEqual(page.gotos, [])
 
     async def test_open_result_refuses_an_off_domain_href(self):
