@@ -862,9 +862,12 @@ class LiveCotoDriver:
         return add
 
     async def checkout(self) -> dict:
-        result = await advance_to_cvv(self.page, self._fulfillment)
+        resume = getattr(self, "_caja_stop", None) is not None
+        result = await advance_to_cvv(self.page, self._fulfillment, resume=resume)
         if result.get("ok"):
+            self._caja_stop = None
             return {"ok": True}
+        self._caja_stop = result.get("reason") or "unknown"
         return result
 
     async def prepare_payment(self) -> dict:
@@ -982,7 +985,11 @@ class LiveCotoDriver:
         if where == "empty_cart":
             return {"cleared": True} if await cart_is_empty(self.page) is True else {"waiting": True}
         if where == "checkout":
-            return {"cleared": True} if await caja_slot_ready(self.page) else {"waiting": True}
+            if getattr(self, "_caja_stop", None) in (None, "caja_slot_missing"):
+                return {"cleared": True} if await caja_slot_ready(self.page) else {"waiting": True}
+            # Any other stop is a person working the steps. Rerunning would
+            # reload /caja under them; wait until they reach the code.
+            return {"cleared": True} if await self._cvv_visible() else {"waiting": True}
         # No OTP and no captcha is not a solved login. Cleared only when the
         # delivery read says the session is in. Unknown stays waiting.
         if where == "login":
