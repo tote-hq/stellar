@@ -9,6 +9,8 @@ from __future__ import annotations
 _CAJA_URL = "https://www.coto.com.ar/caja/"
 _MAIN_MS = 20_000
 _STEP_MS = 15_000
+# Coto's app fills the date and slot a moment after the shell shows.
+_SLOT_TRIES = 10
 
 # The step copy the hand map recorded. Pickup and home are different sentences.
 _MODE = {
@@ -65,6 +67,26 @@ async def _index(locator):
         return None
 
 
+async def _slot_filled(page) -> bool:
+    if not (await _value(page.locator("#datepicker"))).strip():
+        return False
+    slot = await _index(page.locator("#datepickerRangoHorario"))
+    return isinstance(slot, int) and not isinstance(slot, bool) and slot >= 0
+
+
+async def caja_slot_ready(page) -> bool:
+    """True when /caja/ shows a date and a slot. Reads nothing when the picker is absent."""
+    try:
+        present = await page.locator("#datepicker").count()
+    except AssertionError:
+        raise
+    except Exception:
+        return False
+    if not present:
+        return False
+    return await _slot_filled(page)
+
+
 async def advance_to_cvv(page, fulfillment: str) -> dict:
     """Walk FORMA DE ENTREGA, payment and installments. Stop when the code is on screen."""
     await page.goto(_CAJA_URL, wait_until="domcontentloaded")
@@ -76,10 +98,13 @@ async def advance_to_cvv(page, fulfillment: str) -> dict:
     if expected is None or expected not in await _text(page.locator("delivery-way")):
         return _stop("caja_mode_mismatch")
 
-    if not (await _value(page.locator("#datepicker"))).strip():
-        return _stop("caja_slot_missing")
-    slot = await _index(page.locator("#datepickerRangoHorario"))
-    if not isinstance(slot, int) or isinstance(slot, bool) or slot < 0:
+    wait = getattr(page, "wait_for_timeout", None)
+    for attempt in range(_SLOT_TRIES):
+        if attempt and callable(wait):
+            await wait(1000)
+        if await _slot_filled(page):
+            break
+    else:
         return _stop("caja_slot_missing")
 
     siguiente = page.get_by_role("link", name="Siguiente", exact=True)

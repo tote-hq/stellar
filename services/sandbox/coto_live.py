@@ -28,7 +28,7 @@ from coto_api import (
     selected_option,
 )
 from coto_cookies import restore_session_cookies, save_session_cookies
-from coto_caja import advance_to_cvv
+from coto_caja import advance_to_cvv, caja_slot_ready
 from coto_fields import PICKUP_LABEL
 from coto_overlays import _normalize, clear_overlays
 from coto_real import run_coto_real
@@ -933,6 +933,10 @@ class LiveCotoDriver:
             if await self._shop_cleared():
                 return {"cleared": True}
             return {"waiting": True}
+        # Cleared reruns checkout, which reloads /caja/. Only do that once the
+        # date and slot are on screen, or the page reloads every poll.
+        if where == "checkout":
+            return {"cleared": True} if await caja_slot_ready(self.page) else {"waiting": True}
         # No OTP and no captcha is not a solved login. Cleared only when the
         # delivery read says the session is in. Unknown stays waiting.
         if where == "login":
