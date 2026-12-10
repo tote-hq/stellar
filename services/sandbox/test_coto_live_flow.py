@@ -282,6 +282,43 @@ class EmptyCartPollTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse([t for t in full.trace if isinstance(t, tuple) and t[0] == "goto"])
 
 
+class _Code:
+    def __init__(self, shown):
+        self.shown = shown
+        self.first = self
+
+    async def count(self):
+        return 1 if self.shown else 0
+
+    async def is_visible(self):
+        return self.shown
+
+
+class _CajaStill:
+    """/caja after a stop. Any goto is a reload under the person."""
+
+    def __init__(self):
+        self.code = False
+        self.gotos = []
+
+    def get_by_label(self, _pattern):
+        return _Code(self.code)
+
+    async def goto(self, url, wait_until=None):
+        self.gotos.append(url)
+
+
+class CajaResumeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_poll_checkout_after_step_timeout_waits_until_the_code(self):
+        page = _CajaStill()
+        driver = _driver(page)
+        driver._caja_stop = "caja_step_timeout"
+        self.assertEqual(await driver.poll("checkout"), {"waiting": True})
+        page.code = True
+        self.assertEqual(await driver.poll("checkout"), {"cleared": True})
+        self.assertEqual(page.gotos, [])
+
+
 class _CartRead:
     """Cart JSON, plus page text the wait must ignore."""
 

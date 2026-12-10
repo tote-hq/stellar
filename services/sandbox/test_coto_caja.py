@@ -120,6 +120,9 @@ class Loc:
         self.page.forbid("evaluate", self.selector)
         return None
 
+    def locator(self, selector):
+        return _Controls(self.page, self.selector)
+
     async def click(self):
         label = self.selector
         if self.selector == "input[name=forp]":
@@ -162,6 +165,18 @@ class Loc:
         self.page.edits.append(("press", self.selector))
 
 
+class _Controls:
+    def __init__(self, page, scope):
+        self.page = page
+        self.scope = scope
+
+    async def all_inner_texts(self):
+        if _card(self.scope):
+            self.page.forbid("inner_text", self.scope)
+        self.page.events.append(("controls", self.scope))
+        return list(self.page.controls.get(self.scope, []))
+
+
 class Page:
     """Checkout shell. Each Siguiente moves entrega → pago → cuotas → cvv."""
 
@@ -200,6 +215,7 @@ class Page:
         self.late_dates = []
         self.picker_count = None
         self.stuck_click = None
+        self.controls = {}
 
     def forbid(self, action, target):
         self.forbidden.append((action, target))
@@ -377,6 +393,41 @@ class CotoCajaTest(unittest.TestCase):
                 )
                 self.assertNotIn("Confirmar Pago", page.clicks)
                 self.assertFalse(page.saw_cvv)
+
+    def test_resume_at_cvv_does_not_reload(self):
+        page = Page()
+        page.step = "cvv"
+        out = asyncio.run(advance_to_cvv(page, "pickup", resume=True))
+        self.assertEqual(out, {"ok": True, "at": "cvv"})
+        self.assertFalse([e for e in page.events if e[0] == "goto"])
+        self.assertEqual(page.clicks, [])
+
+    def test_resume_before_the_code_walks_from_the_start(self):
+        page = Page()
+        out = asyncio.run(advance_to_cvv(page, "pickup", resume=True))
+        self.assertEqual(out, {"ok": True, "at": "cvv"})
+        self.assertTrue([e for e in page.events if e[0] == "goto"])
+
+    def test_entrega_timeout_logs_control_names_not_the_card(self):
+        import io
+        from contextlib import redirect_stdout
+
+        page = Page()
+        page.stuck_click = ("Siguiente", "entrega")
+        page.controls = {
+            "delivery-way": ["Ver productos incluidos en este envío"],
+            "purchase-summary": ["  Aplicar ", "Confirmar Pago"],
+        }
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            out = _run(page)
+        self.assertEqual(out, {"needs_human": True, "reason": "caja_step_timeout", "step": "entrega"})
+        line = buf.getvalue()
+        self.assertIn("caja controls=", line)
+        self.assertIn("'Aplicar'", line)
+        self.assertIn("'Ver productos incluidos en est'", line)
+        self.assertEqual(page.forbidden, [])
+        self.assertNotIn("Confirmar Pago", page.clicks)
 
     def test_card_block_is_not_read_and_code_is_not_typed(self):
         page = Page()

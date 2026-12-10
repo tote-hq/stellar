@@ -9,6 +9,7 @@ from __future__ import annotations
 _CAJA_URL = "https://www.coto.com.ar/caja/"
 _MAIN_MS = 20_000
 _STEP_MS = 15_000
+_RESUME_MS = 1_000
 # Coto's app fills the date and slot a moment after the shell shows.
 _SLOT_TRIES = 10
 
@@ -98,8 +99,40 @@ async def caja_slot_ready(page) -> bool:
     return await _slot_filled(page)
 
 
-async def advance_to_cvv(page, fulfillment: str) -> dict:
-    """Walk FORMA DE ENTREGA, payment and installments. Stop when the code is on screen."""
+_CONTROL_LIMIT = 15
+_CONTROL_CHARS = 30
+
+
+async def _log_entrega_controls(page) -> None:
+    """Print the visible control names of the delivery step and the summary. Never the card block."""
+    names = []
+    for scope in ("delivery-way", "purchase-summary"):
+        try:
+            texts = await page.locator(scope).locator("a:visible, button:visible").all_inner_texts()
+        except AssertionError:
+            raise
+        except Exception:
+            continue
+        for text in texts:
+            name = " ".join(str(text or "").split())[:_CONTROL_CHARS]
+            if name and len(names) < _CONTROL_LIMIT:
+                names.append(name)
+    print(f"caja controls={names}", flush=True)
+
+
+async def _entrega_timeout(page) -> dict:
+    await _log_entrega_controls(page)
+    return _stop("caja_step_timeout", step="entrega")
+
+
+async def advance_to_cvv(page, fulfillment: str, *, resume: bool = False) -> dict:
+    """Walk FORMA DE ENTREGA, payment and installments. Stop when the code is on screen.
+
+    `resume` is a rerun after a person worked a stop. If they reached the
+    code, the page is left as it is: a reload would undo their steps.
+    """
+    if resume and await _visible(page.locator("#securityCodeField"), _RESUME_MS):
+        return {"ok": True, "at": "cvv"}
     await page.goto(_CAJA_URL, wait_until="domcontentloaded")
     if not await _visible(page.locator("app-cuantica-checkout-main"), _MAIN_MS):
         return _stop("caja_step_timeout", step="entrega")
@@ -120,7 +153,7 @@ async def advance_to_cvv(page, fulfillment: str) -> dict:
 
     siguiente = page.get_by_role("link", name="Siguiente", exact=True)
     if not await _click(siguiente):
-        return _stop("caja_step_timeout", step="entrega")
+        return await _entrega_timeout(page)
 
     forp = page.locator("input[name=forp]")
     if not await _visible(forp.first, _STEP_MS):
