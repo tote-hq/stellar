@@ -389,6 +389,30 @@ class EmptyCartTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(page.clicks[0], "popup")
         self.assertIn("Eliminar producto", page.clicks)
 
+    async def test_empty_cart_waits_for_lines_drawn_late(self):
+        class LateCart(CartDom):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.hidden_looks = 2
+                for delete in self.deletes:
+                    delete.visible = False
+
+            def locator(self, selector):
+                if selector == "shopping-cart-main" and self.hidden_looks is not None:
+                    if self.hidden_looks == 0:
+                        for delete in self.deletes:
+                            delete.visible = True
+                        self.hidden_looks = None
+                    else:
+                        self.hidden_looks -= 1
+                return super().locator(selector)
+
+        page = LateCart([_cart(["Yerba", "Leche"]), _load("cart_empty.json")])
+        self.assertEqual(await empty_cart(page), {"ok": True})
+        self.assertEqual(page.clicks.count("Si, eliminar"), 2)
+        self.assertNotIn("Vaciar Carro", page.clicks)
+        self.assertGreaterEqual(len(page.waits), 2)
+
     async def test_empty_cart_never_clicks_vaciar_carro(self):
         page = CartDom([_cart(["Yerba", "Leche"]), _load("cart_empty.json")])
         await empty_cart(page)

@@ -110,6 +110,28 @@ async def line_added(page, name, *, wait_ms=5000):
         await asyncio.sleep(min(_POLL_S, remaining))
 
 
+_DELETE_LOOKS = 20
+_DELETE_LOOK_MS = 500
+
+
+async def _wait_for_delete(page) -> None:
+    wait = getattr(page, "wait_for_timeout", None)
+    for look in range(_DELETE_LOOKS):
+        if look and callable(wait):
+            await wait(_DELETE_LOOK_MS)
+        found = await _first_visible(page.locator("shopping-cart-main").locator(_DELETE))
+        if found is not None:
+            return
+
+
+async def cart_is_empty(page):
+    """True with no lines, False with lines, None when the cart API cannot be read."""
+    data = await api_get(page, "cart")
+    if data is None:
+        return None
+    return parse_cart(data)["count"] == 0
+
+
 async def empty_cart(page, *, max_rounds=None) -> dict:
     """Remove every line, then check the cart API. Never clicks Vaciar Carro."""
     data = await api_get(page, "cart")
@@ -128,6 +150,9 @@ async def empty_cart(page, *, max_rounds=None) -> dict:
             cleared = {}
         if cleared.get("needs_human"):
             return cleared
+    # The cart is an Angular view. Its lines are drawn after domcontentloaded,
+    # so the first look can find no delete control on a full cart.
+    await _wait_for_delete(page)
     for _ in range(max(0, rounds)):
         delete = await _first_visible(
             page.locator("shopping-cart-main").locator(_DELETE)

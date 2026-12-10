@@ -271,6 +271,17 @@ class ScopedAgregarTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("page-wide-agregar", page.trace)
 
 
+class EmptyCartPollTest(unittest.IsolatedAsyncioTestCase):
+    async def test_poll_empty_cart_waits_while_the_cart_has_lines(self):
+        full = ShopPage([], [_cart(["Yerba", "Leche"])])
+        self.assertEqual(await _driver(full).poll("empty_cart"), {"waiting": True})
+        empty = ShopPage([], [_cart([])])
+        self.assertEqual(await _driver(empty).poll("empty_cart"), {"cleared": True})
+        broken = ShopPage([], [])
+        self.assertEqual(await _driver(broken).poll("empty_cart"), {"waiting": True})
+        self.assertFalse([t for t in full.trace if isinstance(t, tuple) and t[0] == "goto"])
+
+
 class _CartRead:
     """Cart JSON, plus page text the wait must ignore."""
 
