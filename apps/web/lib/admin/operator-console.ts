@@ -6,6 +6,7 @@
  * this process (R1). Caps are read here and written with the CLI.
  */
 import type { CheckoutCaps } from '../config.ts';
+import { accountMap } from '../checkout/sandbox-instances.ts';
 import { spendDay, type PoolAccount } from '../checkout/operator-pool.ts';
 
 export {
@@ -39,7 +40,10 @@ export interface OperatorChallengeItem {
 export interface AccountPanelRow {
   id: string;
   chain: 'dia' | 'coto';
-  status: PoolAccount['status'];
+  /** `down` when a report was consulted and no instance named this account. */
+  status: PoolAccount['status'] | 'down';
+  /** Host of the reporting instance. Null when the caller did not ask, or no instance reported this account. */
+  instance: string | null;
   currentOrder: string | null;
   lockedAt: number | null;
   /** Reason code. The console maps it to a sentence and never prints it. */
@@ -106,16 +110,53 @@ export function sortChallenges(items: OperatorChallengeItem[]): OperatorChalleng
   return [...items].sort((a, b) => a.expires_at - b.expires_at);
 }
 
-/** Status and the order the account holds. No person, login or address. */
-export function accountsPanel(rows: readonly PoolAccount[]): AccountPanelRow[] {
-  return rows.map((row) => ({
-    id: row.id,
-    chain: row.chain,
-    status: row.status,
-    currentOrder: row.currentOrder,
-    lockedAt: row.lockedAt,
-    pausedReason: row.pausedReason,
-  }));
+/**
+ * Status and the order the account holds. No person, login or address.
+ *
+ * Without `env`, the row is the pool view and `instance` is null. With
+ * `env`, the host comes from what each instance reports. An account no
+ * report names is `down`.
+ */
+export function accountsPanel(rows: readonly PoolAccount[]): AccountPanelRow[];
+export function accountsPanel(
+  rows: readonly PoolAccount[],
+  env: NodeJS.ProcessEnv,
+): Promise<AccountPanelRow[]>;
+export function accountsPanel(
+  rows: readonly PoolAccount[],
+  env?: NodeJS.ProcessEnv,
+): AccountPanelRow[] | Promise<AccountPanelRow[]> {
+  if (env === undefined) return panelRows(rows, null);
+  return accountMap(env).then((reported) => panelRows(rows, reported));
+}
+
+function instanceHost(base: string): string | null {
+  try {
+    const host = new URL(base).host;
+    return host.length > 0 ? host : null;
+  } catch {
+    return null;
+  }
+}
+
+function panelRows(
+  rows: readonly PoolAccount[],
+  reported: ReadonlyMap<string, string> | null,
+): AccountPanelRow[] {
+  return rows.map((row) => {
+    const base = reported?.get(row.id) ?? null;
+    const host = base == null ? null : instanceHost(base);
+    const missing = reported != null && host == null;
+    return {
+      id: row.id,
+      chain: row.chain,
+      status: missing ? 'down' : row.status,
+      instance: host,
+      currentOrder: row.currentOrder,
+      lockedAt: row.lockedAt,
+      pausedReason: row.pausedReason,
+    };
+  });
 }
 
 /** Today's spend from the account rows, and the caps from the checkout row. */
