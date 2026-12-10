@@ -1025,6 +1025,40 @@ class _BodyText:
         return self.page.text
 
 
+class _DetailTitle:
+    def __init__(self, text):
+        self.text = text
+        self.first = self
+
+    async def inner_text(self):
+        return self.text
+
+
+class _DetailMain:
+    def __init__(self, page):
+        self.page = page
+
+    def get_by_role(self, role, name=None):
+        return self.page.get_by_role(role, name=name)
+
+
+class _Detail:
+    """app-product-detail on a product page. Its h1 is the page's product name."""
+
+    def __init__(self, page):
+        self.page = page
+        self.first = self
+
+    async def wait_for(self, state="visible", timeout=None):
+        if _is_name_search(self.page.url) or self.page._name_on_this_page() is None:
+            raise TimeoutError("app-product-detail")
+
+    def locator(self, selector):
+        if selector == "h1":
+            return _DetailTitle(self.page._name_on_this_page() or "")
+        return _DetailMain(self.page)
+
+
 class _ResultLink:
     def __init__(self, link):
         self.link = link
@@ -1104,6 +1138,8 @@ class _ShopPage:
     def locator(self, selector):
         if selector == "constructor-result-item" and _is_name_search(self.url):
             return _ResultList(self)
+        if selector == "app-product-detail":
+            return _Detail(self)
         return _BodyText(self)
 
     def _name_on_this_page(self):

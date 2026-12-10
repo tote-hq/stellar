@@ -111,28 +111,76 @@ class _Results:
         return _ResultItem(self.rows[index])
 
 
+class _Title:
+    def __init__(self, text):
+        self.text = text
+        self.first = self
+
+    async def inner_text(self):
+        return self.text
+
+
+class _MainAdd:
+    def __init__(self, page):
+        self.page = page
+
+    def get_by_role(self, role, name=None):
+        if role != "button":
+            return _Button(self, [])
+        matched = [label for label in ["Agregar"] if name is None or name.search(label)]
+        return _Button(self.page, matched)
+
+
+class _Detail:
+    """app-product-detail: shown only on the URLs the page lists."""
+
+    def __init__(self, page):
+        self.page = page
+        self.first = self
+
+    def _shown(self):
+        return self.page.url in self.page.detail_urls
+
+    async def wait_for(self, state="visible", timeout=None):
+        if not self._shown():
+            raise TimeoutError("app-product-detail")
+
+    def locator(self, selector):
+        if selector == "h1":
+            return _Title(self.page.detail_name)
+        if selector == "article product-add-show-remove":
+            return _MainAdd(self.page)
+        raise AssertionError(selector)
+
+
 class ShopPage:
     """Search rows plus cart payloads. The last payload repeats."""
 
-    def __init__(self, rows, carts):
+    def __init__(self, rows, carts, *, detail_name="Yerba Playadito", detail_urls=(_PRODUCT,)):
         self.rows = rows
         self.carts = list(carts)
         self.trace = []
+        self.url = ""
+        self.detail_name = detail_name
+        self.detail_urls = set(detail_urls)
 
     async def goto(self, url, wait_until=None):
         self.trace.append(("goto", url))
+        self.url = url
 
     def locator(self, selector):
+        if selector == "app-product-detail":
+            return _Detail(self)
         if selector != "constructor-result-item":
             raise AssertionError(selector)
         return _Results(self, self.rows)
 
     def get_by_role(self, role, name=None):
-        if role != "button":
-            return _Button(self, [])
-        labels = ["Agregar"]
-        matched = [label for label in labels if name is None or name.search(label)]
-        return _Button(self, matched)
+        # A page-wide Agregar is the bug: on the home page it is a carousel card.
+        if role == "button" and name is not None and name.search("Agregar"):
+            self.trace.append("page-wide-agregar")
+            return _Button(self, ["Agregar (page-wide)"])
+        return _Button(self, [])
 
     async def evaluate(self, script, url):
         self.trace.append(("cart", url))
@@ -178,6 +226,49 @@ class ShopFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(driver._pending_line, "yerba playadito")
         self.assertNotIn(_norm_name("yerba playadito"), driver._added)
         self.assertIn(("click", "Agregar"), page.trace)
+
+
+class ScopedAgregarTest(unittest.IsolatedAsyncioTestCase):
+    async def test_shop_on_home_page_never_clicks_a_page_wide_agregar(self):
+        page = ShopPage([], [_cart([])], detail_urls=())
+        driver = _driver(page)
+        out = await driver.shop([{"name": "Leche", "url": _CATALOG}])
+        self.assertEqual(out, {"needs_human": True, "reason": "product_page_missing"})
+        self.assertNotIn("page-wide-agregar", page.trace)
+        self.assertFalse([t for t in page.trace if isinstance(t, tuple) and t[0] == "click"])
+        self.assertEqual(driver._pending_line, "Leche")
+
+    async def test_shop_falls_back_to_name_search_when_the_catalog_url_redirects(self):
+        page = ShopPage(
+            [{"name": "Yerba Playadito", "href": _PRODUCT}],
+            [_cart(["Yerba Playadito"])],
+        )
+        out = await _driver(page).shop([{"name": "Yerba Playadito", "url": _CATALOG}])
+        self.assertEqual(out, {"ok": True})
+        gotos = [t[1] for t in page.trace if isinstance(t, tuple) and t[0] == "goto"]
+        self.assertEqual(gotos, [_CATALOG, _SLUG, _PRODUCT])
+        self.assertIn(("click", "Agregar"), page.trace)
+        self.assertNotIn("page-wide-agregar", page.trace)
+
+    async def test_shop_refuses_a_detail_page_for_another_product(self):
+        page = ShopPage(
+            [{"name": "Yerba Playadito", "href": _PRODUCT}],
+            [_cart([])],
+            detail_name="Tabla De Quesos Especiales",
+        )
+        out = await _driver(page).shop([{"name": "yerba playadito"}])
+        self.assertEqual(out, {"needs_human": True, "reason": "product_page_missing"})
+        self.assertFalse([t for t in page.trace if isinstance(t, tuple) and t[0] == "click"])
+
+    async def test_shop_clicks_only_the_detail_agregar(self):
+        page = ShopPage(
+            [{"name": "Yerba Playadito", "href": _PRODUCT}],
+            [_cart(["Yerba Playadito"])],
+        )
+        out = await _driver(page).shop([{"name": "yerba playadito"}])
+        self.assertEqual(out, {"ok": True})
+        self.assertEqual([t for t in page.trace if isinstance(t, tuple) and t[0] == "click"], [("click", "Agregar")])
+        self.assertNotIn("page-wide-agregar", page.trace)
 
 
 class _CartRead:

@@ -63,6 +63,7 @@ _STOP_REASONS = {
     "cart_api_unavailable",
     "cart_not_empty",
     "line_unverified",
+    "product_page_missing",
     "caja_mode_mismatch",
     "caja_slot_missing",
     "caja_card_missing",
