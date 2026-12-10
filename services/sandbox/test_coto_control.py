@@ -57,6 +57,31 @@ class RequestTakeoverTest(unittest.TestCase):
         self.assertEqual(job["control_log"], logged)
         self.assertIs(job["takeover_requested"], True)
 
+    def test_another_admin_takes_over_from_a_person_and_logs(self):
+        job = _job()
+        request_takeover(job, admin="abcdef012345")
+        job.pop("takeover_requested")
+        job["phase"] = "needs_human"
+        self.assertEqual(request_takeover(job, admin="0123456789ab"), "accepted")
+        self.assertEqual(len(job["control_log"]), 2)
+        self.assertEqual(job["control_log"][-1]["to"], "human")
+        self.assertEqual(job["control_log"][-1]["admin"], "0123456789ab")
+        self.assertNotIn("takeover_requested", job)
+        # The same admin again changes nothing.
+        self.assertEqual(request_takeover(job, admin="0123456789ab"), "accepted")
+        self.assertEqual(len(job["control_log"]), 2)
+
+    def test_a_claim_without_an_admin_while_human_changes_nothing(self):
+        job = _job(phase="needs_human")
+        self.assertEqual(request_takeover(job, admin=None), "accepted")
+        self.assertNotIn("control_log", job)
+        self.assertNotIn("takeover_requested", job)
+
+    def test_no_claim_while_the_shopper_answers(self):
+        job = _job(phase="needs_shopper")
+        self.assertEqual(request_takeover(job, admin="0123456789ab"), "accepted")
+        self.assertNotIn("control_log", job)
+
     def test_rejected_on_a_finished_job(self):
         job = _job(status="done")
         self.assertEqual(request_takeover(job), "rejected")

@@ -180,7 +180,7 @@ window.addEventListener('message', event => {
   rfb?.disconnect();
   const url = new URL(`/viewer/${jobId}/socket`, location.origin);
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  rfb = new RFB(document.getElementById('screen'), url.toString(), { shared: false, wsProtocols: ['changuito.viewer', ticket] });
+  rfb = new RFB(document.getElementById('screen'), url.toString(), { shared: true, wsProtocols: ['changuito.viewer', ticket] });
   rfb.scaleViewport = true;
   rfb.resizeSession = false;
   rfb.focusOnClick = true;

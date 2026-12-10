@@ -50,6 +50,7 @@ Tests: `packages/mcp/src/test`.
 `services/sandbox` is the Python checkout browser. Entries: `services/sandbox/server.py`, `services/sandbox/checkout.py`.
 The Coto Chromium policy is `services/sandbox/chromium-policy.json`.
 Session cookies carried between Chromium launches are `services/sandbox/coto_cookies.py`.
+Which of several admin viewer sockets may drive a Coto screen is `services/sandbox/screen_lease.py`.
 Tests: `services/sandbox/test_manual.py`, `services/sandbox/test_coto_real.py`, `services/sandbox/test_coto_profile.py`, `services/sandbox/test_operator_screen.py`.
 
 ## Database
