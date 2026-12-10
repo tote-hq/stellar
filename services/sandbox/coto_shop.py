@@ -53,6 +53,19 @@ async def _first_visible(locator):
     return None
 
 
+_CARD_TITLE = "h3.nombre-producto"
+
+
+async def _card_title(item) -> str:
+    title = item.locator(_CARD_TITLE)
+    try:
+        if await title.count() < 1:
+            return ""
+        return str(await title.first.inner_text() or "").strip()
+    except Exception:
+        return ""
+
+
 async def open_result(page, name) -> bool:
     """Open the result whose name matches `name`. Never a different product."""
     wanted = _normalize(name)
@@ -68,11 +81,13 @@ async def open_result(page, name) -> bool:
     except Exception:
         return False
     for index in range(count):
-        link = items.nth(index).locator(_PRODUCT_LINK)
+        item = items.nth(index)
+        link = item.locator(_PRODUCT_LINK)
         try:
             if await link.count() < 1:
                 continue
-            text = await link.first.inner_text()
+            # The card's R- link is its image and has no text. The name is the title.
+            text = await _card_title(item) or await link.first.inner_text()
             href = await link.first.get_attribute("href")
         except Exception:
             continue
