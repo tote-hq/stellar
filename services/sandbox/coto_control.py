@@ -32,6 +32,12 @@ def request_takeover(job, admin=None) -> str:
     if control_state(job) is None:
         return "rejected"
     if control_state(job) == "human":
+        # Another admin takes the screen from the person who has it
+        # (changuito-tasks#268). The agent is already stopped, so no flag:
+        # the log entry alone moves input to that admin's socket.
+        if (job.get("phase") == "needs_human" and isinstance(admin, str) and admin
+                and _claimant(job) != admin):
+            _append(job, "human", admin)
         return "accepted"
     job["takeover_requested"] = True
     _append(job, "human", admin)
@@ -86,3 +92,12 @@ def _since(job):
     if isinstance(at, bool) or not isinstance(at, int):
         return None
     return at
+
+
+def _claimant(job):
+    """The admin on the last log entry when it handed control to a person."""
+    log = job.get("control_log")
+    if not isinstance(log, list) or not log or not isinstance(log[-1], dict):
+        return None
+    last = log[-1]
+    return last.get("admin") if last.get("to") == "human" else None

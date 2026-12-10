@@ -15,17 +15,28 @@ from coto_control import control_state
 from coto_real import consume_screen_ticket, screen_open, screen_ticket_admin, watch_coto_viewer
 from manual_store import ManualStore
 from rfb_gate import RfbInputGate
+from screen_lease import FULL_CLOSE, SEALED_CLOSE, ScreenViewers
 
 
 class _LiveInput:
-    """Whether a person holds this job. The gate reads it on every message."""
+    """Whether this socket holds the job. The gate reads it on every message.
 
-    def __init__(self, job: dict) -> None:
+    With no viewer set it is the job-level check alone (one socket per job).
+    """
+
+    def __init__(self, job: dict, viewers: ScreenViewers | None = None, sock=None) -> None:
         self._job = job
+        self._viewers = viewers
+        self._sock = sock
 
     def __bool__(self) -> bool:
-        return control_state(self._job) == "human"
+        if self._viewers is None:
+            return control_state(self._job) == "human"
+        return self._viewers.may_input(self._job, self._sock)
 
+
+# How often a watcher checks whether a card challenge opened.
+SEAL_POLL_S = 0.25
 
 # Close-line labels for input types. Other types are listed by number.
 _COUNT_LABEL = {4: "k4", 5: "p5", 6: "c6"}
@@ -99,6 +110,8 @@ class ManualSessions:
         self.sandbox = None
         self.page_lock = asyncio.Lock()
         self.controllers: dict[str, WebSocket] = {}
+        # Coto screens: every admin socket stays open, one holds input (#268).
+        self.viewers = ScreenViewers()
         self.callback_ready = False
         self.flows: dict[str, str] = {}
         self.tasks: set[asyncio.Task] = set()
@@ -257,7 +270,12 @@ class ManualSessions:
                 pass
 
     async def _relay_coto(self, ws: WebSocket, job: dict):
-        """Coto's Chromium is the same x11vnc display. Does not touch the Día session."""
+        """Coto's Chromium is the same x11vnc display. Does not touch the Día session.
+
+        Several sockets can watch one job; x11vnc runs -shared and each socket
+        has its own upstream. Input is forwarded only from the socket that
+        holds control (screen_lease). A card challenge closes every other one.
+        """
         protocols = ws.scope.get('subprotocols', [])
         origin = os.environ.get('SANDBOX_PUBLIC_URL', '').rstrip('/')
         job_id = str(job.get('job_id') or '')
@@ -270,11 +288,19 @@ class ManualSessions:
                 or not consume_screen_ticket(ticket, job_id, now)):
             await ws.close(code=1008)
             return
-        await self.disconnect(job_id)
+        if not self.viewers.add(job_id, ws, who):
+            print(f"viewer=full job={job_id} admin={who}", flush=True)
+            await ws.close(code=FULL_CLOSE)
+            return
+        if self.viewers.must_close(job, ws):
+            self.viewers.remove(job_id, ws)
+            print(f"viewer=sealed job={job_id} admin={who}", flush=True)
+            await ws.close(code=SEALED_CLOSE)
+            return
         await ws.accept(subprotocol='changuito.viewer')
-        self.controllers[job_id] = ws
         opened = time.monotonic()
-        print(f"viewer=open job={job_id} admin={who}", flush=True)
+        print(f"viewer=open job={job_id} admin={who} viewers={self.viewers.count(job_id)}", flush=True)
+        close_code = None
         writer = None
         tasks = []
         gate = None
@@ -284,7 +310,7 @@ class ManualSessions:
             # One gate per connection. allow_input is re-read on each framed
             # message, so a takeover mid-session starts forwarding on the next one.
             gate = RfbInputGate()
-            gate.allow_input = _LiveInput(job)
+            gate.allow_input = _LiveInput(job, self.viewers, ws)
 
             async def upstream():
                 nonlocal input_logged
@@ -308,10 +334,17 @@ class ManualSessions:
                 while data := await reader.read(65536):
                     await ws.send_bytes(data)
 
+            async def seal():
+                nonlocal close_code
+                while not self.viewers.must_close(job, ws):
+                    await asyncio.sleep(SEAL_POLL_S)
+                close_code = SEALED_CLOSE
+
             tasks = [
                 asyncio.create_task(upstream()),
                 asyncio.create_task(downstream()),
                 asyncio.create_task(watch_coto_viewer(job)),
+                asyncio.create_task(seal()),
             ]
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         except (OSError, RuntimeError, WebSocketDisconnect):
@@ -323,15 +356,16 @@ class ManualSessions:
             if writer:
                 writer.close()
                 await writer.wait_closed()
-            if self.controllers.get(job_id) is ws:
-                self.controllers.pop(job_id, None)
+            self.viewers.remove(job_id, ws)
             secs = max(0, int(time.monotonic() - opened))
             line = f"viewer=close job={job_id} admin={who} secs={secs}"
+            if close_code == SEALED_CLOSE:
+                line += " sealed"
             if gate is not None:
                 line += " " + format_viewer_counts(gate.counts, gate.dropped)
             print(line, flush=True)
             try:
-                await ws.close()
+                await ws.close(code=close_code or 1000)
             except (RuntimeError, WebSocketDisconnect):
                 pass
 

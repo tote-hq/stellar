@@ -579,37 +579,127 @@ class ViewerAuditTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("secs=", text)
         self.assertNotIn(ticket, text)
 
-    async def test_lv_one_1_a_second_socket_closes_the_first(self):
+    # changuito-tasks#268: several admins watch one job. test_lv_one_1 used to
+    # pin "a second socket closes the first"; that eviction was what kept two
+    # sockets from both driving. The lease in screen_lease does that now, so
+    # the test changed on purpose.
+    async def _viewers(self, job, admins):
+        """Open one relay per admin. Returns sockets, writers and tasks."""
         from unittest.mock import patch
 
         from coto_real import issue_screen_ticket
         from manual import ManualSessions
+        from test_control_routes import _Reader, _Socket as _PushSocket, _Writer
+
+        sessions = ManualSessions()
+        writers = []
+
+        async def open_connection(*_args, **_kwargs):
+            writer = _Writer()
+            writers.append(writer)
+            return _Reader(), writer
+
+        now = int(time.time() * 1000)
+        socks, tasks = [], []
+        env = patch.dict(os.environ, {"SANDBOX_PUBLIC_URL": "https://sandbox.example"})
+        conn = patch("manual.asyncio.open_connection", open_connection)
+        env.start()
+        conn.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(conn.stop)
+        for admin in admins:
+            sock = _PushSocket(issue_screen_ticket(job, now, admin))
+            socks.append(sock)
+            tasks.append(asyncio.create_task(sessions._relay_coto(sock, job)))
+            for _ in range(200):
+                if len(writers) == len(socks) or sock.closed:
+                    break
+                await asyncio.sleep(0.005)
+
+        async def stop():
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        self.addAsyncCleanup(stop)
+        return sessions, socks, writers, tasks
+
+    async def _settle(self, check, timeout=2.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and not check():
+            await asyncio.sleep(0.01)
+        return check()
+
+    async def test_lv_one_1_a_second_socket_keeps_the_first(self):
+        job = self._job()
+        sessions, socks, writers, _ = await self._viewers(job, ["abcdef012345", "0123456789ab"])
+        self.assertEqual(len(writers), 2)
+        self.assertEqual(sessions.viewers.count(self.job_id), 2)
+        self.assertEqual(socks[0].closed, [])
+        self.assertEqual(socks[1].closed, [])
+
+    async def test_lv_one_2_only_the_holder_input_reaches_x11vnc(self):
+        from test_control_routes import HANDSHAKE, _pointer
 
         job = self._job()
-        now = int(time.time() * 1000)
-        first = _Socket(issue_screen_ticket(job, now, "abcdef012345"))
-        second = _Socket(issue_screen_ticket(job, now, "abcdef012345"))
-        sessions = ManualSessions()
-        entered = asyncio.Event()
+        job["control_log"] = [{"to": "human", "at": 1, "admin": "abcdef012345"}]
+        _, socks, writers, _ = await self._viewers(job, ["abcdef012345", "0123456789ab"])
+        for sock in socks:
+            sock.push(HANDSHAKE + _pointer())
+        self.assertTrue(await self._settle(lambda: bytes(writers[0].written) == HANDSHAKE + _pointer()))
+        self.assertTrue(await self._settle(lambda: bytes(writers[1].written) == HANDSHAKE))
+        await asyncio.sleep(0.05)
+        self.assertEqual(bytes(writers[1].written), HANDSHAKE)
 
-        async def hang(*_args, **_kwargs):
-            entered.set()
-            await asyncio.Event().wait()
+    async def test_lv_one_3_a_takeover_by_another_admin_moves_input_without_a_reconnect(self):
+        from coto_control import request_takeover
+        from test_control_routes import HANDSHAKE, _pointer
 
-        with patch.dict(os.environ, {"SANDBOX_PUBLIC_URL": "https://sandbox.example"}):
-            with patch("manual.asyncio.open_connection", hang):
-                one = asyncio.create_task(sessions._relay_coto(first, job))
-                await asyncio.wait_for(entered.wait(), 2)
-                self.assertIs(sessions.controllers.get(self.job_id), first)
-                two = asyncio.create_task(sessions._relay_coto(second, job))
-                for _ in range(50):
-                    if 1000 in first.closed:
-                        break
-                    await asyncio.sleep(0.01)
-                self.assertIn(1000, first.closed)
-                one.cancel()
-                two.cancel()
-                await asyncio.gather(one, two, return_exceptions=True)
+        job = self._job()
+        job["control_log"] = [{"to": "human", "at": 1, "admin": "abcdef012345"}]
+        _, socks, writers, _ = await self._viewers(job, ["abcdef012345", "0123456789ab"])
+        for sock in socks:
+            sock.push(HANDSHAKE)
+        self.assertTrue(await self._settle(lambda: all(bytes(w.written) == HANDSHAKE for w in writers)))
+        self.assertEqual(request_takeover(job, admin="0123456789ab"), "accepted")
+        for sock in socks:
+            sock.push(_pointer())
+        self.assertTrue(await self._settle(lambda: bytes(writers[1].written) == HANDSHAKE + _pointer()))
+        self.assertEqual(bytes(writers[0].written), HANDSHAKE)
+        self.assertEqual(socks[0].closed, [])
+        self.assertEqual(job["control_log"][-1]["admin"], "0123456789ab")
+
+    async def test_lv_one_4_a_card_challenge_closes_watchers_with_4001(self):
+        job = self._job()
+        job["control_log"] = [{"to": "human", "at": 1, "admin": "abcdef012345"}]
+        sessions, socks, _, tasks = await self._viewers(job, ["abcdef012345", "0123456789ab"])
+        job["challenge"] = {"id": "ch-card", "kind": "card", "audience": "operator"}
+        self.assertTrue(await self._settle(lambda: 4001 in socks[1].closed))
+        await asyncio.wait_for(tasks[1], 2)
+        self.assertEqual(socks[0].closed, [])
+        self.assertEqual(sessions.viewers.count(self.job_id), 1)
+        # A new watcher is refused while the card is open, and holds nothing.
+        _, late, late_writers, _ = await self._viewers(job, ["0123456789ab"])
+        self.assertEqual(late[0].closed, [4001])
+        self.assertEqual(late_writers, [])
+
+    async def test_lv_one_5_past_the_cap_closes_with_1013(self):
+        from screen_lease import MAX_VIEWERS
+
+        job = self._job()
+        sessions, socks, writers, _ = await self._viewers(job, ["abcdef012345"] * (MAX_VIEWERS + 1))
+        self.assertEqual(len(writers), MAX_VIEWERS)
+        self.assertEqual(socks[-1].closed, [1013])
+        self.assertEqual(sessions.viewers.count(self.job_id), MAX_VIEWERS)
+
+    def test_lv_one_6_viewer_asks_x11vnc_for_a_shared_session(self):
+        from pathlib import Path
+
+        source = (Path(__file__).parent / "viewer" / "viewer.js").read_text()
+        self.assertIn("shared: true", source)
+        self.assertNotIn("shared: false", source)
+        start = (Path(__file__).parent / "start.sh").read_text()
+        self.assertIn("-shared", start)
 
     async def test_resume_logs_the_admin_and_the_result(self):
         import io

@@ -20,6 +20,7 @@ export type ControlView = {
 };
 
 const CHANGING = 'Cambiando el control…';
+const WATCHERS = 'Pueden mirar varias personas. Solo quien tomó el control usa la pantalla.';
 const SHOPPER = 'El cliente tiene que responder en la app. No hace falta hacer nada acá.';
 
 function pair(take: boolean, handBack: boolean): ControlButton[] {
@@ -54,11 +55,15 @@ export function controlView(
     };
   }
   if (state.control === 'human') {
+    // Several admins can watch one screen. Tomar control stays on in
+    // needs_human so another admin can take it from the one who has it;
+    // only the one who took it last can use the screen (changuito-tasks#268).
+    const open = state.phase === 'needs_human' && !pending;
     return {
       badge: 'Controla: Operador',
       tone: 'human',
-      note,
-      buttons: pair(false, state.phase === 'needs_human' && !pending),
+      note: note ?? (state.phase === 'needs_human' ? WATCHERS : null),
+      buttons: pair(open, open),
     };
   }
   return { badge: 'Sin compra en curso', tone: null, note, buttons: [] };
