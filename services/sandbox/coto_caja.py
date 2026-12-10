@@ -6,6 +6,8 @@ Nothing here types the security code, confirms payment, or reads the card block.
 
 from __future__ import annotations
 
+import re
+
 _CAJA_URL = "https://www.coto.com.ar/caja/"
 _MAIN_MS = 20_000
 _STEP_MS = 15_000
@@ -18,6 +20,18 @@ _MODE = {
     "pickup": "Retiro programado",
     "home": "Envío programado",
 }
+
+
+# The step control. Since about 2026-12-09 FORMA DE ENTREGA draws it as a
+# <button>; the later steps were links on the 2026-12-07 map and are not
+# re-checked, so both tags count. The exact text keeps "Confirmar Pago" out.
+_NEXT = re.compile(r"^\s*Siguiente\s*$")
+_NEXT_TAGS = "button:visible, a:visible"
+# Entrega was seen inside delivery-way. Pago and cuotas are not verified, so
+# they use the whole checkout. Steps stack in DOM order: `.last` is the
+# active step even when a finished step leaves its control visible.
+_ENTREGA_SCOPE = "delivery-way"
+_STEP_SCOPE = "app-cuantica-checkout-main"
 
 
 def _stop(reason: str, **extra) -> dict:
@@ -35,6 +49,22 @@ async def _click(locator) -> bool:
     except Exception:
         return False
     return True
+
+
+def _next_control(page, scope: str):
+    return page.locator(scope).locator(_NEXT_TAGS).filter(has_text=_NEXT).last
+
+
+async def _press_next(page, scope: str) -> bool:
+    """Scroll the step's "Siguiente" into view and click it. False when it does not land."""
+    control = _next_control(page, scope)
+    try:
+        await control.scroll_into_view_if_needed()
+    except AssertionError:
+        raise
+    except Exception:
+        pass
+    return await _click(control)
 
 
 async def _visible(locator, timeout_ms: int) -> bool:
@@ -125,6 +155,18 @@ async def _entrega_timeout(page) -> dict:
     return _stop("caja_step_timeout", step="entrega")
 
 
+async def _step_timeout(page, step: str) -> dict:
+    """A later step stopped. Log how many step controls are on screen, never their text."""
+    try:
+        count = await page.locator(_STEP_SCOPE).locator(_NEXT_TAGS).filter(has_text=_NEXT).count()
+    except AssertionError:
+        raise
+    except Exception:
+        count = "?"
+    print(f"caja step={step} next={count}", flush=True)
+    return _stop("caja_step_timeout", step=step)
+
+
 async def advance_to_cvv(page, fulfillment: str, *, resume: bool = False) -> dict:
     """Walk FORMA DE ENTREGA, payment and installments. Stop when the code is on screen.
 
@@ -151,8 +193,7 @@ async def advance_to_cvv(page, fulfillment: str, *, resume: bool = False) -> dic
     else:
         return _stop("caja_slot_missing")
 
-    siguiente = page.get_by_role("link", name="Siguiente", exact=True)
-    if not await _click(siguiente):
+    if not await _press_next(page, _ENTREGA_SCOPE):
         return await _entrega_timeout(page)
 
     forp = page.locator("input[name=forp]")
@@ -167,7 +208,7 @@ async def advance_to_cvv(page, fulfillment: str, *, resume: bool = False) -> dic
             present = 0
         if not present:
             return _stop("caja_card_missing")
-        return _stop("caja_step_timeout", step="pago")
+        return await _step_timeout(page, "pago")
 
     try:
         chosen = await page.locator("input[name=forp]:checked").count()
@@ -176,27 +217,27 @@ async def advance_to_cvv(page, fulfillment: str, *, resume: bool = False) -> dic
     except Exception:
         chosen = 0
     if not chosen and not await _click(forp.first):
-        return _stop("caja_step_timeout", step="pago")
+        return await _step_timeout(page, "pago")
 
-    if not await _click(siguiente):
-        return _stop("caja_step_timeout", step="pago")
+    if not await _press_next(page, _STEP_SCOPE):
+        return await _step_timeout(page, "pago")
 
     cuotas = page.locator("app-payment-plan-info select")
     if not await _visible(cuotas, _STEP_MS):
-        return _stop("caja_step_timeout", step="cuotas")
+        return await _step_timeout(page, "cuotas")
     current = await _index(cuotas)
     if not isinstance(current, int) or isinstance(current, bool):
-        return _stop("caja_step_timeout", step="cuotas")
+        return await _step_timeout(page, "cuotas")
     if current != 0:
         try:
             await cuotas.select_option(index=0)
         except AssertionError:
             raise
         except Exception:
-            return _stop("caja_step_timeout", step="cuotas")
+            return await _step_timeout(page, "cuotas")
 
-    if not await _click(siguiente):
-        return _stop("caja_step_timeout", step="cuotas")
+    if not await _press_next(page, _STEP_SCOPE):
+        return await _step_timeout(page, "cuotas")
 
     if not await _visible(page.locator("#securityCodeField"), _STEP_MS):
         return _stop("caja_step_timeout", step="cvv")

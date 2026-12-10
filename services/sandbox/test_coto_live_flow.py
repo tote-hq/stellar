@@ -459,12 +459,36 @@ class _Node:
     async def is_visible(self):
         return self.key in self.page.shown
 
+    def locator(self, css):
+        return _StepControls(self.page, self.key, css)
+
+
+class _StepControls:
+    """`scope.locator("button:visible, a:visible").filter(has_text=...)`, as the /caja walk asks."""
+
+    def __init__(self, page, scope, css):
+        self.page = page
+        self.scope = scope
+        self.css = css
+
+    def filter(self, has_text=None, **kwargs):
+        if self.scope in self.page.shown and "button:visible" in self.css and has_text.search("Siguiente"):
+            return _Named(self.page, "Siguiente")
+        return _Named(self.page, "nothing")
+
+    async def all_inner_texts(self):
+        return []
+
 
 class _Named:
     def __init__(self, page, name):
         self.page = page
         self.name = name
         self.first = self
+        self.last = self
+
+    async def scroll_into_view_if_needed(self, **kwargs):
+        return None
 
     async def click(self):
         self.page.clicks.append(self.name)
@@ -493,6 +517,7 @@ class CajaPage:
         }
         self.clicks = []
         self.gotos = []
+        self.roles = []
 
     async def goto(self, url, wait_until=None):
         self.gotos.append(url)
@@ -501,6 +526,7 @@ class CajaPage:
         return _Node(self, selector)
 
     def get_by_role(self, role, name=None, exact=None):
+        self.roles.append((role, name))
         return _Named(self, name)
 
 
@@ -512,6 +538,8 @@ class CheckoutFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(home.page.gotos, [_CAJA])
         self.assertEqual(home.page.clicks, ["Siguiente", "Siguiente", "Siguiente"])
         self.assertNotIn("Confirmar Pago", home.page.clicks)
+        # The step control is found by text in the checkout, not by the link role.
+        self.assertFalse([r for r in home.page.roles if r[1] == "Siguiente"])
 
         pickup = _driver(CajaPage("Envío programado"))
         pickup._fulfillment = "pickup"

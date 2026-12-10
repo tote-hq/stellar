@@ -14,12 +14,15 @@ _HAPPY = [
     ("text", "delivery-way"),
     ("value", "#datepicker"),
     ("index", "#datepickerRangoHorario"),
+    ("scroll", "delivery-way"),
     ("click", "Siguiente"),
     ("wait", "input[name=forp]"),
     ("count", "input[name=forp]:checked"),
+    ("scroll", "app-cuantica-checkout-main"),
     ("click", "Siguiente"),
     ("wait", "app-payment-plan-info select"),
     ("index", "app-payment-plan-info select"),
+    ("scroll", "app-cuantica-checkout-main"),
     ("click", "Siguiente"),
     ("wait", "#securityCodeField"),
 ]
@@ -121,7 +124,7 @@ class Loc:
         return None
 
     def locator(self, selector):
-        return _Controls(self.page, self.selector)
+        return _Controls(self.page, self.selector, selector)
 
     async def click(self):
         label = self.selector
@@ -166,15 +169,74 @@ class Loc:
 
 
 class _Controls:
-    def __init__(self, page, scope):
+    def __init__(self, page, scope, css=None):
         self.page = page
         self.scope = scope
+        self.css = css
+
+    def filter(self, has_text=None, **kwargs):
+        return _Next(self.page, self.scope, self.css, has_text)
 
     async def all_inner_texts(self):
         if _card(self.scope):
             self.page.forbid("inner_text", self.scope)
         self.page.events.append(("controls", self.scope))
         return list(self.page.controls.get(self.scope, []))
+
+
+class _Next:
+    """The step controls a scope holds, filtered by text. `.last` is the last match in DOM order."""
+
+    def __init__(self, page, scope, css, pattern):
+        self.page = page
+        self.scope = scope
+        self.css = css
+        self.pattern = pattern
+
+    @property
+    def last(self):
+        return self
+
+    def _matches(self):
+        tags = {part.strip() for part in str(self.css or "").split(",")}
+        found = []
+        for where, tag, label, step in self.page.step_controls():
+            if self.scope == "delivery-way" and where != "delivery-way":
+                continue
+            if self.scope not in ("delivery-way", "app-cuantica-checkout-main"):
+                continue
+            if f"{tag}:visible" not in tags:
+                continue
+            if self.pattern is None or not self.pattern.search(label):
+                continue
+            found.append((label, step))
+        return found
+
+    async def count(self):
+        self.page.events.append(("next_count", self.scope))
+        if self.page.next_count_raises:
+            raise Exception("count failed")
+        return len(self._matches())
+
+    async def scroll_into_view_if_needed(self, **kwargs):
+        self.page.events.append(("scroll", self.scope))
+        if self.page.scroll_raises:
+            raise Exception("Element is not attached to the DOM")
+
+    async def click(self, **kwargs):
+        matches = self._matches()
+        if not matches:
+            raise Exception("Timeout 30000ms exceeded.")
+        label, step = matches[-1]
+        self.page.clicks.append(label)
+        self.page.events.append(("click", label))
+        if label != "Siguiente":
+            return None
+        if self.page.stuck_click == (label, self.page.step):
+            raise Exception("Timeout 30000ms exceeded.")
+        if step == self.page.step:
+            self.page.advance()
+        return None
 
 
 class Page:
@@ -216,6 +278,25 @@ class Page:
         self.picker_count = None
         self.stuck_click = None
         self.controls = {}
+        # The entrega control was seen as a <button>. The later steps are unverified.
+        self.entrega_tag = "button"
+        self.next_tag = "button"
+        self.stale_entrega = False
+        self.summary_in_main = False
+        self.scroll_raises = False
+        self.next_count_raises = False
+
+    def step_controls(self):
+        """(where, tag, label, step) in DOM order. delivery-way sits inside the checkout main."""
+        out = []
+        if self.step == "entrega" or (self.stale_entrega and self.step != "done"):
+            out.append(("delivery-way", self.entrega_tag, "Siguiente", "entrega"))
+        if self.step in ("pago", "cuotas"):
+            out.append(("main", self.next_tag, "Siguiente", self.step))
+        if self.summary_in_main:
+            out.append(("main", "button", "Aplicar", None))
+            out.append(("main", "button", "Confirmar Pago", None))
+        return out
 
     def forbid(self, action, target):
         self.forbidden.append((action, target))
@@ -234,8 +315,6 @@ class Page:
 
     def get_by_role(self, role, *, name=None, exact=None, **kwargs):
         self.roles.append((role, name, exact))
-        if role == "link" and name == "Siguiente" and exact is True:
-            return Loc(self, "Siguiente")
         if role == "button" and name == "Confirmar Pago":
             return Loc(self, "Confirmar Pago")
         if role == "button" and hasattr(name, "search") and name.search("Confirmar Pago"):
@@ -436,6 +515,95 @@ class CotoCajaTest(unittest.TestCase):
         self.assertEqual(page.forbidden, [])
         self.assertFalse(any(_card(selector) for _action, selector in page.events))
         self.assertNotIn("Confirmar Pago", page.clicks)
+
+    def test_entrega_button_is_clicked_in_delivery_way(self):
+        page = Page()
+        page.entrega_tag = "button"
+        out = _run(page)
+        self.assertEqual(out, {"ok": True, "at": "cvv"})
+        first = page.events.index(("click", "Siguiente"))
+        self.assertEqual(page.events[first - 1], ("scroll", "delivery-way"))
+        self.assertEqual(page.clicks, ["Siguiente", "Siguiente", "Siguiente"])
+
+    def test_entrega_link_still_works(self):
+        page = Page()
+        page.entrega_tag = "a"
+        out = _run(page)
+        self.assertEqual(out, {"ok": True, "at": "cvv"})
+
+    def test_later_steps_accept_a_button_or_a_link(self):
+        for tag in ("button", "a"):
+            with self.subTest(tag=tag):
+                page = Page()
+                page.next_tag = tag
+                out = _run(page)
+                self.assertEqual(out, {"ok": True, "at": "cvv"})
+                self.assertEqual(page.clicks, ["Siguiente", "Siguiente", "Siguiente"])
+
+    def test_next_control_is_scrolled_into_view_first(self):
+        page = Page()
+        out = _run(page)
+        self.assertEqual(out, {"ok": True, "at": "cvv"})
+        for i, event in enumerate(page.events):
+            if event == ("click", "Siguiente"):
+                self.assertEqual(page.events[i - 1][0], "scroll")
+
+        page = Page()
+        page.scroll_raises = True
+        out = _run(page)
+        self.assertEqual(out, {"ok": True, "at": "cvv"})
+        self.assertEqual(page.clicks, ["Siguiente", "Siguiente", "Siguiente"])
+
+    def test_next_control_never_matches_confirmar_pago(self):
+        from coto_caja import _NEXT
+
+        for text in ("Siguiente", " Siguiente \n"):
+            self.assertIsNotNone(_NEXT.search(text), text)
+        for text in ("Confirmar Pago", "Siguiente paso", "Aplicar", ""):
+            self.assertIsNone(_NEXT.search(text), text)
+        # The summary sits after the step controls in the checkout main, so a
+        # loose match would make `.last` the pay button.
+        page = Page()
+        page.summary_in_main = True
+        out = _run(page)
+        self.assertEqual(out, {"ok": True, "at": "cvv"})
+        self.assertNotIn("Confirmar Pago", page.clicks)
+        self.assertNotIn("Aplicar", page.clicks)
+
+    def test_a_finished_step_button_left_visible_is_not_clicked(self):
+        page = Page()
+        page.stale_entrega = True
+        out = _run(page)
+        self.assertEqual(out, {"ok": True, "at": "cvv"})
+        self.assertEqual(page.clicks, ["Siguiente", "Siguiente", "Siguiente"])
+
+    def test_link_role_is_not_used(self):
+        page = Page()
+        out = _run(page)
+        self.assertEqual(out, {"ok": True, "at": "cvv"})
+        self.assertFalse([r for r in page.roles if r[1] == "Siguiente"])
+
+    def test_pago_timeout_logs_the_next_count_only(self):
+        import io
+        from contextlib import redirect_stdout
+
+        page = Page()
+        page.stuck_click = ("Siguiente", "pago")
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            out = _run(page)
+        self.assertEqual(out, {"needs_human": True, "reason": "caja_step_timeout", "step": "pago"})
+        self.assertEqual(buf.getvalue().strip(), "caja step=pago next=1")
+        self.assertEqual(page.forbidden, [])
+
+        page = Page()
+        page.stuck_click = ("Siguiente", "cuotas")
+        page.next_count_raises = True
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            out = _run(page)
+        self.assertEqual(out, {"needs_human": True, "reason": "caja_step_timeout", "step": "cuotas"})
+        self.assertEqual(buf.getvalue().strip(), "caja step=cuotas next=?")
 
 
 if __name__ == "__main__":
