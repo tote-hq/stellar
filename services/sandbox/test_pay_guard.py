@@ -70,6 +70,22 @@ class GuardDriver:
         return {"ok": True}
 
 
+class CvvDriver(GuardDriver):
+    """prepare_payment stops with the security code on screen, as the live page does."""
+
+    def __init__(self, totals, *, kind="card", **kw):
+        super().__init__(totals, **kw)
+        self.kind = kind
+        self.prepares = 0
+
+    async def prepare_payment(self):
+        self.prepares += 1
+        return {"needs_human": True}
+
+    async def classify(self):
+        return self.kind
+
+
 def _job(**over):
     base = {
         "job_id": "job-pay",
@@ -366,6 +382,32 @@ class PayGuardTest(unittest.TestCase):
         out = _run(driver, _job())
         self.assertEqual(driver.presses, 0)
         self.assertEqual(out["result"]["payment"], "not_attempted")
+
+
+    # tote-hq/changuito-tasks#270: a person may have paid in the viewer during the CVV wait.
+    def test_cvv_wait_timeout_is_unknown_not_not_attempted(self):
+        for kind in ("card", "unknown"):
+            with self.subTest(kind=kind):
+                driver = CvvDriver(_totals(), kind=kind, orders={})
+                out = _run(driver, _job())
+                self.assertEqual(out["status"], "failed")
+                self.assertEqual(out["phase"], "payment")
+                self.assertEqual(out["result"]["payment"], "unknown")
+                self.assertNotEqual(out["result"]["payment"], "not_attempted")
+                self.assertIsNone(out["result"]["store_order_id"])
+                self.assertEqual(driver.order_reads, 1)
+
+    def test_cvv_wait_timeout_with_an_order_carries_its_id(self):
+        driver = CvvDriver(_totals(), orders={"store_order_id": "123456"})
+        out = _run(driver, _job())
+        self.assertEqual(out["result"]["payment"], "unknown")
+        self.assertEqual(out["result"]["store_order_id"], "123456")
+
+    def test_cvv_wait_timeout_never_presses_pay(self):
+        driver = CvvDriver(_totals(), orders={"store_order_id": "123456"})
+        _run(driver, _job())
+        self.assertEqual(driver.presses, 0)
+        self.assertEqual(driver.prepares, 1)
 
 
 if __name__ == "__main__":

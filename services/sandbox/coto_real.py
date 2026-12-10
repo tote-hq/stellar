@@ -828,7 +828,11 @@ async def _guarded_payment(job, driver, phases, now_ms, sleep, log, token, origi
             resumed = await _human(job, driver, "payment", phases, now_ms, sleep, log, token, origin)
             if resumed.get("cleared"):
                 continue
-            return resumed
+            if _payment_of(resumed) in ("placed", "declined"):
+                return resumed
+            # The security code was on screen: a person may have paid in the viewer.
+            # Nothing ends here as not_attempted (tote-hq/changuito-tasks#270).
+            return _unknown_result(phases, await _read_orders_once(driver))
         break
 
     journal = open_journal()
