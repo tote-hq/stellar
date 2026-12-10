@@ -117,3 +117,100 @@ describe('readCotoViewer', () => {
     }
   });
 });
+
+const TWO = {
+  NODE_ENV: 'test',
+  SANDBOX_URLS: 'https://coto-1.example,https://coto-2.example',
+  SANDBOX_TOKEN: 'tok',
+} as NodeJS.ProcessEnv;
+
+function twoInstanceFetch(viewerUrl?: string) {
+  const calls: { url: string; method: string; body?: string }[] = [];
+  const fetchMock = mock.method(globalThis, 'fetch', async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined });
+    if (url.endsWith('/accounts')) {
+      const ids = url.startsWith('https://coto-2.example') ? ['coto-2'] : ['coto-1'];
+      return Response.json({ ids });
+    }
+    if (url.includes('/viewer')) {
+      const origin = new URL(url).origin;
+      return Response.json({
+        url: viewerUrl ?? `${origin}/viewer/?job=job-coto-2&part=screen`,
+        ticket: 'b'.repeat(43),
+        job_id: 'job-coto-2',
+      });
+    }
+    return Response.json({ job_id: 'job-coto-2' });
+  });
+  return { calls, fetchMock };
+}
+
+describe('coto real instance routing', () => {
+  it('job for coto-2 posts to the coto-2 instance', async () => {
+    const { __setConfigForTests } = await import('../config.ts');
+    const { startCotoRealJob } = await import('../checkout/sandbox.ts');
+    __setConfigForTests({ checkout: { coto: { mode: 'operator', operator_wait_minutes: 30 } } });
+    const { calls, fetchMock } = twoInstanceFetch();
+    try {
+      const id = await startCotoRealJob(
+        'a'.repeat(64),
+        [{ name: 'Leche', quantity: 1, sku: 'sku-1' }],
+        { fulfillment: 'pickup', city: 'CABA', accountId: 'coto-2' },
+        TWO,
+      );
+      assert.equal(id, 'job-coto-2');
+      const post = calls.find((call) => call.method === 'POST');
+      assert.equal(post?.url, 'https://coto-2.example/jobs');
+      const body = JSON.parse(post?.body ?? '{}') as { account_id?: string };
+      assert.equal(body.account_id, 'coto-2');
+      assert.equal(calls.some((call) => call.method === 'POST' && call.url.startsWith('https://coto-1.example')), false);
+    } finally {
+      fetchMock.mock.restore();
+      __setConfigForTests(null);
+    }
+  });
+
+  it('viewer for a coto-2 job is read from the coto-2 instance', async () => {
+    const { __setConfigForTests } = await import('../config.ts');
+    const { startCotoRealJob, readCotoViewer } = await import('../checkout/sandbox.ts');
+    __setConfigForTests({ checkout: { coto: { mode: 'operator', operator_wait_minutes: 30 } } });
+    const { calls, fetchMock } = twoInstanceFetch();
+    try {
+      const id = await startCotoRealJob(
+        'b'.repeat(64),
+        [{ name: 'Leche', quantity: 1, sku: 'sku-1' }],
+        { fulfillment: 'pickup', city: 'CABA', accountId: 'coto-2' },
+        TWO,
+      );
+      calls.length = 0;
+      const viewer = await readCotoViewer(id, TWO);
+      assert.equal(viewer?.url, 'https://coto-2.example/viewer/?job=job-coto-2&part=screen');
+      assert.equal(calls.some((call) => call.url.startsWith('https://coto-2.example/jobs/')), true);
+      assert.equal(calls.some((call) => call.url.startsWith('https://coto-1.example/jobs/')), false);
+    } finally {
+      fetchMock.mock.restore();
+      __setConfigForTests(null);
+    }
+  });
+
+  it('viewer url from another origin is still refused', async () => {
+    const { __setConfigForTests } = await import('../config.ts');
+    const { startCotoRealJob, readCotoViewer } = await import('../checkout/sandbox.ts');
+    __setConfigForTests({ checkout: { coto: { mode: 'operator', operator_wait_minutes: 30 } } });
+    const { fetchMock } = twoInstanceFetch('https://coto-1.example/viewer/?job=job-coto-2&part=screen');
+    try {
+      const id = await startCotoRealJob(
+        'c'.repeat(64),
+        [{ name: 'Leche', quantity: 1, sku: 'sku-1' }],
+        { fulfillment: 'pickup', city: 'CABA', accountId: 'coto-2' },
+        TWO,
+      );
+      assert.equal(await readCotoViewer(id, TWO), null);
+    } finally {
+      fetchMock.mock.restore();
+      __setConfigForTests(null);
+    }
+  });
+});

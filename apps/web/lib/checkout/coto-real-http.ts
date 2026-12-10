@@ -15,6 +15,7 @@ import { checkoutConfig, getConfig } from '../config.ts';
 import { fulfillmentFor, operatorAvailable } from './mode.ts';
 import { hydrateReported, orderFitsCaps } from './operator-pool.ts';
 import { fetchOperatorAccountIds } from './sandbox.ts';
+import { instanceUrls } from './sandbox-instances.ts';
 import { checkoutStore } from './store.ts';
 import { quoteRate } from './rate.ts';
 import { admitCotoRequest } from './coto-admit.ts';
@@ -71,7 +72,7 @@ export async function postCotoRealQuote(
     return Response.json({ error: BLOCKED }, { status: 400 });
   }
   const row = checkoutConfig(await getConfig(), process.env);
-  if ((process.env.SANDBOX_URL ?? '').trim()) {
+  if (instanceUrls().length > 0) {
     try {
       await hydrateReported(await fetchOperatorAccountIds());
     } catch (err) {
