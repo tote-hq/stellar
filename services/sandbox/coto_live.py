@@ -32,7 +32,7 @@ from coto_caja import advance_to_cvv, caja_slot_ready
 from coto_fields import PICKUP_LABEL
 from coto_overlays import _normalize, clear_overlays
 from coto_real import run_coto_real
-from coto_shop import empty_cart as _empty_operator_cart, line_added, open_result, search_url
+from coto_shop import cart_is_empty, empty_cart as _empty_operator_cart, line_added, open_result, search_url
 
 _COTO_PREFIX = "https://www.coto.com.ar/"
 _ADD_WAIT_MS = 10_000
@@ -977,6 +977,10 @@ class LiveCotoDriver:
             return {"waiting": True}
         # Cleared reruns checkout, which reloads /caja/. Only do that once the
         # date and slot are on screen, or the page reloads every poll.
+        # Shopping on top of leftover lines would pay for them. Only an API
+        # read of zero lines moves on; a failed read keeps waiting.
+        if where == "empty_cart":
+            return {"cleared": True} if await cart_is_empty(self.page) is True else {"waiting": True}
         if where == "checkout":
             return {"cleared": True} if await caja_slot_ready(self.page) else {"waiting": True}
         # No OTP and no captcha is not a solved login. Cleared only when the
