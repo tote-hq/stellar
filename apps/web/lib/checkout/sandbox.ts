@@ -218,7 +218,12 @@ async function accountTarget(
   return null;
 }
 
-/** A later call for a job uses the instance that created it. */
+/**
+ * A later call for a job uses the instance that created it. With more than
+ * one instance and no remembered base, `SANDBOX_URL` is not a guess: that
+ * instance can answer 404, and `readJob` would turn the 404 into a refund
+ * while the other instance can still press Pay.
+ */
 async function jobTarget(
   jobId: string,
   env: NodeJS.ProcessEnv,
@@ -230,6 +235,7 @@ async function jobTarget(
     const id = jobId.slice('acct-'.length);
     if (ACCOUNT_ID.test(id)) return accountTarget(id, env);
   }
+  if (instanceUrls(env).length > 1) return null;
   if (!env.SANDBOX_URL) return null;
   return { base: env.SANDBOX_URL.replace(/\/$/, ''), headers };
 }
@@ -509,7 +515,12 @@ function mockJob(jobId: string): SandboxJob {
 export async function readJob(jobId: string, env: NodeJS.ProcessEnv = process.env): Promise<SandboxJob> {
   if (jobId.startsWith('mock-')) return mockJob(jobId);
   const target = await jobTarget(jobId, env);
-  if (!target) throw new Error('checkout is off: no SANDBOX_URL');
+  if (!target) {
+    // A missing base with two instances is not a lost job. Returning `failed`
+    // would refund while the other instance can still press Pay.
+    if (instanceUrls(env).length > 1) throw new Error('sandbox job base unknown');
+    throw new Error('checkout is off: no SANDBOX_URL');
+  }
   const { base, headers } = target;
   const res = await fetch(`${base}/jobs/${encodeURIComponent(jobId)}`, { headers, cache: 'no-store' });
   // The worker keeps jobs in memory. A 404 means it restarted and this job

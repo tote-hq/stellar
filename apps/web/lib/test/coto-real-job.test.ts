@@ -213,4 +213,28 @@ describe('coto real instance routing', () => {
       __setConfigForTests(null);
     }
   });
+
+  it('poll with two instances and no remembered base neither fails nor calls the other instance', async () => {
+    const { readJob } = await import('../checkout/sandbox.ts');
+    const env = {
+      NODE_ENV: 'test',
+      SANDBOX_URL: 'https://coto-1.example',
+      SANDBOX_URLS: 'https://coto-1.example,https://coto-2.example',
+      SANDBOX_TOKEN: 'tok',
+    } as NodeJS.ProcessEnv;
+    const calls: string[] = [];
+    const fetchMock = mock.method(globalThis, 'fetch', async (input: unknown) => {
+      calls.push(String(input));
+      return new Response('missing', { status: 404 });
+    });
+    try {
+      await assert.rejects(() => readJob('job-no-base', env), /sandbox job base unknown/);
+      assert.equal(
+        calls.some((url) => url.includes('coto-1.example') || url.includes('coto-2.example')),
+        false,
+      );
+    } finally {
+      fetchMock.mock.restore();
+    }
+  });
 });

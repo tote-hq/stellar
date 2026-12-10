@@ -108,14 +108,25 @@ describe('sandbox instances', () => {
       const url = String(input);
       if (url.startsWith('https://fast.example')) return Promise.resolve(Response.json({ ids: ['coto-2'] }));
       return new Promise<Response>((_resolve, reject) => {
-        const onAbort = () => {
-          reject(init?.signal?.reason ?? new DOMException('timeout', 'TimeoutError'));
+        const signal = init?.signal;
+        // AbortSignal.timeout does not ref the event loop. A ref'd timer holds
+        // the runner until that abort, which is the 3s path this test covers.
+        let holding: ReturnType<typeof setTimeout> | undefined;
+        const finish = (err: unknown) => {
+          if (holding !== undefined) clearTimeout(holding);
+          reject(err);
         };
-        if (init?.signal?.aborted) {
+        const onAbort = () => {
+          finish(signal?.reason ?? new DOMException('timeout', 'TimeoutError'));
+        };
+        if (signal?.aborted) {
           onAbort();
           return;
         }
-        init?.signal?.addEventListener('abort', onAbort, { once: true });
+        holding = setTimeout(() => {
+          finish(new Error('the 3s timeout did not abort the slow instance'));
+        }, 15_000);
+        signal?.addEventListener('abort', onAbort, { once: true });
       });
     }) as typeof fetch;
     try {

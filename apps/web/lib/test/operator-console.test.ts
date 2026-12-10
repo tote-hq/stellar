@@ -561,7 +561,7 @@ describe('operator console', () => {
       NODE_ENV: 'production',
       SANDBOX_URLS: 'https://one.example, https://two.example/v1',
       SANDBOX_TOKEN: 'tok',
-    };
+    } as NodeJS.ProcessEnv;
     const previous = globalThis.fetch;
     globalThis.fetch = async (input: RequestInfo | URL) => {
       const url = String(input instanceof Request ? input.url : input);
@@ -589,7 +589,7 @@ describe('operator console', () => {
       NODE_ENV: 'production',
       SANDBOX_URLS: 'https://one.example',
       SANDBOX_TOKEN: 'tok',
-    };
+    } as NodeJS.ProcessEnv;
     const previous = globalThis.fetch;
     globalThis.fetch = async (input: RequestInfo | URL) => {
       const url = String(input instanceof Request ? input.url : input);
