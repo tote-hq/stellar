@@ -947,6 +947,11 @@ async def run_coto_real(job, driver, *, now_ms: Now, sleep: Sleep, log: Log,
                     if stopped:
                         log(f"phase={name} code=handback")
                     return await one("checkout", await _run_phase(job, driver.checkout()))
+                if name == "empty_cart":
+                    # A hand-back is not proof the cart is empty: check again before shop.
+                    if stopped:
+                        log(f"phase={name} code=handback")
+                    return await one("empty_cart", await _run_phase(job, driver.empty_cart()))
                 return None
             return resumed
         if result.get("needs_shopper"):

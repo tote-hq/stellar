@@ -252,3 +252,69 @@ class TakeoverTest(unittest.TestCase):
 
 async def _asleep():
     return None
+
+
+class _EmptyStops(_Ok):
+    """empty_cart answers from a script; shop counts its calls (tote-hq/changuito-tasks#271)."""
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.empty_calls = 0
+        self.shop_calls = 0
+
+    async def empty_cart(self):
+        self.empty_calls += 1
+        if self.script:
+            return self.script.pop(0)
+        return {"ok": True}
+
+    async def shop(self, _items):
+        self.shop_calls += 1
+        return {"ok": True}
+
+
+class EmptyCartHandbackTest(unittest.TestCase):
+    def _hand_back_on_empty_cart(self, script, resumes):
+        job = _job()
+        driver = _EmptyStops(script)
+        logs = []
+        clock = {"t": 0}
+        state = {"resumed": 0, "seen": 0}
+
+        async def sleep(_seconds):
+            if job.get("phase") == "needs_human":
+                if state["seen"] != driver.empty_calls and state["resumed"] < resumes:
+                    state["seen"] = driver.empty_calls
+                    state["resumed"] += 1
+                    job["resume_requested"] = True
+                    clock["t"] += 1_000
+                    return
+                if state["resumed"] >= resumes:
+                    clock["t"] += OPERATOR_WAIT_MS + 1
+                    return
+            clock["t"] += 1_000
+
+        out = _run(driver, job, sleep, logs, clock)
+        return driver, out, logs
+
+    def test_handback_on_empty_cart_reruns_the_empty_check(self):
+        for takeover in (False, True):
+            with self.subTest(takeover=takeover):
+                stop = {"needs_human": True, "reason": "cart_not_empty"}
+                if takeover:
+                    stop = {"needs_human": True, "takeover": True}
+                driver, out, logs = self._hand_back_on_empty_cart([stop, {"ok": True}], resumes=1)
+                self.assertEqual(driver.empty_calls, 2)
+                self.assertEqual(driver.shop_calls, 1)
+                self.assertEqual(out["status"], "done")
+                self.assertEqual("phase=empty_cart code=handback" in logs, takeover)
+
+    def test_handback_with_lines_left_stops_again_and_does_not_shop(self):
+        stop = {"needs_human": True, "reason": "cart_not_empty"}
+        driver, out, _logs = self._hand_back_on_empty_cart([stop, dict(stop)], resumes=1)
+        self.assertEqual(driver.empty_calls, 2)
+        self.assertEqual(driver.shop_calls, 0)
+        self.assertEqual(out["status"], "failed")
+        self.assertEqual(out["phase"], "empty_cart")
+        self.assertEqual(out["result"]["code"], "needs_human_timeout")
+        self.assertNotEqual(out["result"]["payment"], "placed")
