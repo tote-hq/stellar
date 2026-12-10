@@ -32,6 +32,9 @@
  */
 
 import { checkoutConfig, getConfig } from '../config.ts';
+import { hasDatabase } from '../db.ts';
+import { kvGet, kvSet } from '../kv.ts';
+import { accountMap, baseFor, instanceUrls } from './sandbox-instances.ts';
 
 export type SandboxPhase =
   | 'queued'
@@ -152,10 +155,89 @@ export function sandboxMode(flags: MockFlags, env: NodeJS.ProcessEnv = process.e
   return env.SANDBOX_URL ? 'remote' : 'off';
 }
 
+const ACCOUNT_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const JOB_BASE_TTL_SECONDS = 60 * 60 * 24;
+
+function bearer(env: NodeJS.ProcessEnv) {
+  return { 'content-type': 'application/json', authorization: `Bearer ${env.SANDBOX_TOKEN ?? ''}` };
+}
+
 function remote(env: NodeJS.ProcessEnv) {
   const base = env.SANDBOX_URL!.replace(/\/$/, '');
-  const headers = { 'content-type': 'application/json', authorization: `Bearer ${env.SANDBOX_TOKEN ?? ''}` };
-  return { base, headers };
+  return { base, headers: bearer(env) };
+}
+
+/** One map per process. Next compiles routes into separate bundles, so it lives on globalThis. */
+function jobBases(): Map<string, string> {
+  const g = globalThis as typeof globalThis & { __sandboxJobBase?: Map<string, string> };
+  if (!g.__sandboxJobBase) g.__sandboxJobBase = new Map();
+  return g.__sandboxJobBase;
+}
+
+/**
+ * Poll, viewer, and control only receive the job id. The instance was chosen
+ * at start, from the account the pool claimed. Another isolate reads the kv row.
+ */
+async function rememberJobBase(jobId: string, base: string): Promise<void> {
+  jobBases().set(jobId, base);
+  if (!hasDatabase()) return;
+  try {
+    await kvSet(`sandbox-job:${jobId}`, base, JOB_BASE_TTL_SECONDS);
+  } catch (err) {
+    console.error('[sandbox] job base', err instanceof Error ? err.name : 'write');
+  }
+}
+
+async function recallJobBase(jobId: string): Promise<string | null> {
+  const memory = jobBases().get(jobId);
+  if (memory) return memory;
+  if (!hasDatabase()) return null;
+  try {
+    const value = await kvGet(`sandbox-job:${jobId}`);
+    return typeof value === 'string' && value ? value : null;
+  } catch (err) {
+    console.error('[sandbox] job base', err instanceof Error ? err.name : 'read');
+    return null;
+  }
+}
+
+/**
+ * The instance that reports this account. A single configured instance is the
+ * fallback: the worker still refuses an account it does not report. Two
+ * instances and no report is no target, so the call is not sent to the other account.
+ */
+async function accountTarget(
+  accountId: string,
+  env: NodeJS.ProcessEnv,
+): Promise<{ base: string; headers: { 'content-type': string; authorization: string } } | null> {
+  const headers = bearer(env);
+  const mapped = await baseFor(accountId, env);
+  if (mapped) return { base: mapped, headers };
+  const urls = instanceUrls(env);
+  if (urls.length === 1) return { base: urls[0]!, headers };
+  return null;
+}
+
+/**
+ * A later call for a job uses the instance that created it. With more than
+ * one instance and no remembered base, `SANDBOX_URL` is not a guess: that
+ * instance can answer 404, and `readJob` would turn the 404 into a refund
+ * while the other instance can still press Pay.
+ */
+async function jobTarget(
+  jobId: string,
+  env: NodeJS.ProcessEnv,
+): Promise<{ base: string; headers: { 'content-type': string; authorization: string } } | null> {
+  const headers = bearer(env);
+  const remembered = await recallJobBase(jobId);
+  if (remembered) return { base: remembered, headers };
+  if (jobId.startsWith('acct-')) {
+    const id = jobId.slice('acct-'.length);
+    if (ACCOUNT_ID.test(id)) return accountTarget(id, env);
+  }
+  if (instanceUrls(env).length > 1) return null;
+  if (!env.SANDBOX_URL) return null;
+  return { base: env.SANDBOX_URL.replace(/\/$/, ''), headers };
 }
 
 /**
@@ -262,15 +344,13 @@ export function cotoRealJobBody(
   };
 }
 
-/** Ids the worker has credentials for. Empty when the worker cannot be asked. */
+/**
+ * Ids a single instance reports. An id two instances both report is dropped,
+ * so the pool never claims an account that has no one home.
+ */
 export async function fetchOperatorAccountIds(env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
-  if (!env.SANDBOX_URL) return [];
-  const { base, headers } = remote(env);
-  const res = await fetch(`${base}/accounts`, { headers, signal: AbortSignal.timeout(3000), cache: 'no-store' });
-  if (!res.ok) return [];
-  const body = (await res.json()) as { ids?: unknown };
-  if (!Array.isArray(body.ids)) return [];
-  return body.ids.filter((id): id is string => typeof id === 'string');
+  const map = await accountMap(env);
+  return [...map.keys()].sort();
 }
 
 export async function startCotoRealJob(
@@ -291,9 +371,21 @@ export async function startCotoRealJob(
   },
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string> {
-  if (!env.SANDBOX_URL) throw new Error('checkout is off: no SANDBOX_URL');
   const minutes = checkoutConfig(await getConfig(), env).coto.operatorWaitMinutes;
-  const { base, headers } = remote(env);
+  let base: string;
+  let headers: { 'content-type': string; authorization: string };
+  if (input.accountId) {
+    // The claimed account starts only on the instance that reports it.
+    // No report means no POST, including when SANDBOX_URL still names another instance.
+    const mapped = await baseFor(input.accountId, env);
+    if (!mapped) throw new Error('checkout is off: no instance for this account');
+    base = mapped;
+    headers = bearer(env);
+  } else if (env.SANDBOX_URL) {
+    ({ base, headers } = remote(env));
+  } else {
+    throw new Error('checkout is off: no SANDBOX_URL');
+  }
   const res = await fetch(`${base}/jobs`, {
     method: 'POST',
     headers,
@@ -305,6 +397,7 @@ export async function startCotoRealJob(
   if (!res.ok) throw new Error(`sandbox answered ${res.status}`);
   const body = (await res.json()) as { job_id?: string };
   if (!body.job_id) throw new Error('sandbox returned no job_id');
+  await rememberJobBase(body.job_id, base);
   return body.job_id;
 }
 
@@ -421,7 +514,14 @@ function mockJob(jobId: string): SandboxJob {
 
 export async function readJob(jobId: string, env: NodeJS.ProcessEnv = process.env): Promise<SandboxJob> {
   if (jobId.startsWith('mock-')) return mockJob(jobId);
-  const { base, headers } = remote(env);
+  const target = await jobTarget(jobId, env);
+  if (!target) {
+    // A missing base with two instances is not a lost job. Returning `failed`
+    // would refund while the other instance can still press Pay.
+    if (instanceUrls(env).length > 1) throw new Error('sandbox job base unknown');
+    throw new Error('checkout is off: no SANDBOX_URL');
+  }
+  const { base, headers } = target;
   const res = await fetch(`${base}/jobs/${encodeURIComponent(jobId)}`, { headers, cache: 'no-store' });
   // The worker keeps jobs in memory. A 404 means it restarted and this job
   // never pressed Pay: that is a failure, and the escrow refunds. A job that
@@ -437,8 +537,9 @@ export async function postCotoShopperAnswer(
   value: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
-  if (!env.SANDBOX_URL) return false;
-  const { base, headers } = remote(env);
+  const target = await jobTarget(jobId, env);
+  if (!target) return false;
+  const { base, headers } = target;
   const res = await fetch(`${base}/jobs/${encodeURIComponent(jobId)}/answer`, {
     method: 'POST',
     headers,
@@ -460,8 +561,9 @@ export async function relayOperatorCode(
   code: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<RelayResult> {
-  if (!env.SANDBOX_URL) return 'rejected';
-  const { base, headers } = remote(env);
+  const target = await jobTarget(jobId, env);
+  if (!target) return 'rejected';
+  const { base, headers } = target;
   let res: Response;
   try {
     res = await fetch(`${base}/jobs/${encodeURIComponent(jobId)}/challenge`, {
@@ -495,8 +597,9 @@ export async function resumeJob(
   env: NodeJS.ProcessEnv = process.env,
   adminId?: string,
 ): Promise<ResumeResult> {
-  if (!env.SANDBOX_URL) throw new Error('checkout is off: no SANDBOX_URL');
-  const { base, headers } = remote(env);
+  const target = await jobTarget(jobId, env);
+  if (!target) throw new Error('checkout is off: no SANDBOX_URL');
+  const { base, headers } = target;
   const admin = adminId && /^[0-9a-f]{12}$/.test(adminId) ? `?admin=${adminId}` : '';
   let res: Response;
   try {
@@ -541,8 +644,9 @@ export async function setControl(
   env: NodeJS.ProcessEnv = process.env,
   stamp?: string,
 ): Promise<ControlResult> {
-  if (!env.SANDBOX_URL) throw new Error('checkout is off: no SANDBOX_URL');
-  const { base, headers } = remote(env);
+  const target = await jobTarget(jobId, env);
+  if (!target) throw new Error('checkout is off: no SANDBOX_URL');
+  const { base, headers } = target;
   const admin = stamp && /^[0-9a-f]{12}$/.test(stamp) ? `?admin=${stamp}` : '';
   let res: Response;
   try {
@@ -599,7 +703,7 @@ export type CotoViewerOutcome =
 
 /**
  * Signed while the operator still needs the Coto screen. Not stored.
- * A URL whose origin is not the sandbox is dropped.
+ * A URL whose origin is not the instance that holds the job is dropped.
  * A timeout, an abort, or a network error is null.
  */
 export async function readCotoViewer(
@@ -618,9 +722,15 @@ export async function readCotoViewerOutcome(
   timeoutMs: number = COTO_VIEWER_FETCH_MS,
   adminId?: string,
 ): Promise<CotoViewerOutcome> {
-  const expected = sandboxOrigin(env);
-  if (!expected) return { viewer: null, reason: 'unreachable' };
-  const { base, headers } = remote(env);
+  const target = await jobTarget(jobId, env);
+  if (!target) return { viewer: null, reason: 'unreachable' };
+  let expected: string;
+  try {
+    expected = new URL(target.base).origin;
+  } catch {
+    return { viewer: null, reason: 'unreachable' };
+  }
+  const { base, headers } = target;
   const admin = adminId && /^[0-9a-f]{12}$/.test(adminId) ? `?admin=${adminId}` : '';
   let res: Response;
   try {
@@ -663,8 +773,6 @@ export type AccountSessionResult =
   | { ok: true; view: AccountSessionView }
   | { ok: false; status: number };
 
-const ACCOUNT_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-
 /**
  * The worker's session body can carry more than the three fields the console
  * shows. Anything else is dropped, and a session value that is not in, out,
@@ -685,8 +793,9 @@ async function accountSessionCall(
   env: NodeJS.ProcessEnv,
 ): Promise<AccountSessionResult> {
   if (!ACCOUNT_ID.test(accountId)) return { ok: false, status: 422 };
-  if (!env.SANDBOX_URL) return { ok: false, status: 503 };
-  const { base, headers } = remote(env);
+  const target = await accountTarget(accountId, env);
+  if (!target) return { ok: false, status: 503 };
+  const { base, headers } = target;
   let res: Response;
   try {
     res = await fetch(`${base}/accounts/${encodeURIComponent(accountId)}/session`, {

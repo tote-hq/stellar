@@ -3,7 +3,7 @@
  * human gate, and does not query Postgres from here.
  */
 
-import { sandboxOrigin } from '../checkout/sandbox.ts';
+import { instanceUrls } from '../checkout/sandbox-instances.ts';
 import { appContentSecurityPolicy } from '../security-headers.ts';
 import { adminSessionSecret } from './secret.ts';
 import { readAdminCookie, verifyAdminCookie, type AdminPayload } from './cookie.ts';
@@ -134,8 +134,24 @@ export async function decideAdmin(req: {
   return { status: 404, body: '', headers: { 'cache-control': 'private, no-store' }, handled: true };
 }
 
-/** CSP for an admin document. frame-src adds the sandbox origin at runtime. */
+/**
+ * CSP for an admin document. frame-src lists every https instance origin.
+ * An http base is left out, including in development, where the registry
+ * still accepts it. A path on the base is not a frame origin.
+ */
 export function adminDocumentCsp(env: NodeJS.ProcessEnv = process.env): string {
-  const origin = sandboxOrigin(env);
-  return appContentSecurityPolicy(env.NODE_ENV, undefined, origin ? [origin] : []);
+  const origins: string[] = [];
+  const seen = new Set<string>();
+  for (const base of instanceUrls(env)) {
+    let origin: string;
+    try {
+      origin = new URL(base).origin;
+    } catch {
+      continue;
+    }
+    if (!origin.startsWith('https://') || seen.has(origin)) continue;
+    seen.add(origin);
+    origins.push(origin);
+  }
+  return appContentSecurityPolicy(env.NODE_ENV, undefined, origins);
 }

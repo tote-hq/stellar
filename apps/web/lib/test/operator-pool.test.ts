@@ -149,6 +149,7 @@ beforeEach(() => {
   __setCotoRealTurnReaderForTests(null);
   delete process.env.DATABASE_URL;
   delete process.env.SANDBOX_URL;
+  delete process.env.SANDBOX_URLS;
   console.warn = originalWarn;
 });
 
@@ -715,5 +716,29 @@ describe('operator pool', { concurrency: 1 }, () => {
     const row = await readAccount('coto-1');
     assert.equal(row?.status, 'free');
     assert.equal(row?.currentOrder, null);
+  });
+
+  it('reported ids are the union of every instance', async () => {
+    process.env.SANDBOX_URLS = 'https://one.example,https://two.example';
+    process.env.SANDBOX_TOKEN = 'tok';
+    __seedOperatorAccountForTests(account({ id: 'coto-1', status: 'free' }));
+    const fetchMock = mock.method(globalThis, 'fetch', async (input: unknown) => {
+      const url = String(input);
+      if (url.startsWith('https://one.example')) return Response.json({ ids: ['coto-1'] });
+      if (url.startsWith('https://two.example')) return Response.json({ ids: ['coto-2'] });
+      return Response.json({ ids: [] });
+    });
+    try {
+      const { fetchOperatorAccountIds } = await import('../checkout/sandbox.ts');
+      const { hydrateReported, reportedSnapshot } = await import('../checkout/operator-pool.ts');
+      const ids = await fetchOperatorAccountIds();
+      assert.deepEqual(ids, ['coto-1', 'coto-2']);
+      await hydrateReported(ids);
+      assert.deepEqual([...reportedSnapshot()].sort(), ['coto-1', 'coto-2']);
+    } finally {
+      fetchMock.mock.restore();
+      delete process.env.SANDBOX_URLS;
+      delete process.env.SANDBOX_TOKEN;
+    }
   });
 });

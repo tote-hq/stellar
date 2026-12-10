@@ -245,15 +245,22 @@ class AccountSessionTest(unittest.IsolatedAsyncioTestCase):
                 await open_session(self.account, launch=self.launch)
             self.assertLess(time.monotonic() - started, 0.2)
         self.assertEqual(len(self.launch.profiles), 1)
-        denied = await asyncio.wait_for(
-            _call(
-                self.server.app,
-                "POST",
-                f"/accounts/{self.account}/session",
-                headers=self._headers(),
-            ),
-            1,
-        )
+        from unittest.mock import patch
+
+        reported = {
+            "OPERATOR_T4_COTO_1_USER": "screen-user",
+            "OPERATOR_T4_COTO_1_PASSWORD": "screen-pass",
+        }
+        with patch.dict(os.environ, reported):
+            denied = await asyncio.wait_for(
+                _call(
+                    self.server.app,
+                    "POST",
+                    f"/accounts/{self.account}/session",
+                    headers=self._headers(),
+                ),
+                1,
+            )
         self.assertEqual(denied["status"], 409)
         self.assertEqual(json.loads(denied["body"]), {"detail": "account busy"})
         self.assertEqual(len(self.launch.profiles), 1)

@@ -17,9 +17,9 @@ Tests: `apps/web/lib/test/early-ask.test.ts`, `apps/web/lib/test/render-tools.te
 
 ## Checkout
 
-`apps/web/lib/checkout` owns checkout mode and flow. Entries: `apps/web/lib/checkout/mode.ts`, `apps/web/lib/checkout/flow.ts`, `apps/web/lib/checkout/coto-real.ts`.
+`apps/web/lib/checkout` owns checkout mode and flow. Entries: `apps/web/lib/checkout/mode.ts`, `apps/web/lib/checkout/flow.ts`, `apps/web/lib/checkout/coto-real.ts`. The instance registry is `apps/web/lib/checkout/sandbox-instances.ts`.
 Quote routes: `apps/web/app/api/quote` and `apps/web/app/api/checkout/quote`. Coto real HTTP: `apps/web/app/api/checkout/coto-real`.
-Tests: `apps/web/lib/test/checkout-mode.test.ts`, `apps/web/lib/test/checkout-quote-route.test.ts`, `apps/web/lib/test/coto-real.test.ts`.
+Tests: `apps/web/lib/test/checkout-mode.test.ts`, `apps/web/lib/test/checkout-quote-route.test.ts`, `apps/web/lib/test/coto-real.test.ts`, `apps/web/lib/test/sandbox-instances.test.ts`.
 
 ## Config
 

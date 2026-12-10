@@ -26,10 +26,14 @@ into the merchant form and then discarded. An operator one-time code posted to
 on the job, not logged, and not returned.
 
 One job at a time, on purpose: one browser, one card, and a cart tied to a
-session. Jobs live in memory. A restart loses a job that never pressed Pay, and the app reads a 404
-as a failure and refunds. A press writes pay_started to the pay journal
-first; after a restart that job answers payment unknown instead of 404,
-so the app does not refund a charge it can no longer see.
+session. The live job stays in memory. Each status or phase change also writes
+that job's public view to jobs.sqlite3 under SANDBOX_DATA_DIR: id, order, mode,
+account, status, phase, and the result without hidden keys. Delivery, card,
+shopper, ticket, and page are never written. With SANDBOX_DATA_DIR unset the
+store is off. A restart answers a queued or running job that is no longer in
+memory as failed with code instance_restarted, so the app does not see a 404.
+A press still writes pay_started to the pay journal first; when the journal has
+the job, that answer stays payment unknown and wins over the store.
 """
 
 from __future__ import annotations
@@ -64,6 +68,16 @@ KEEP_S = 6 * 3600
 jobs: dict[str, dict] = {}
 queue: asyncio.Queue[str] = asyncio.Queue()
 busy = False
+
+
+def admit(job_id: str, data: dict) -> dict:
+    """Put the job in memory and write its public view. Secrets stay on the dict only."""
+    from job_store import RememberedJob, note
+
+    job = RememberedJob(data)
+    jobs[job_id] = job
+    note(job)
+    return job
 
 
 class Item(BaseModel):
@@ -240,6 +254,11 @@ async def worker() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    from job_store import settle_restarted
+
+    # Memory is empty after a real restart, so queued and running rows become
+    # instance_restarted before the worker starts. A journaled job is left as it is.
+    settle_restarted(set(jobs))
     sessions.start()
     task = asyncio.create_task(worker())
     outbox = asyncio.create_task(sessions.outbox())
@@ -269,11 +288,20 @@ async def accounts() -> dict:
 
 @app.post("/accounts/{account_id}/session", dependencies=[Depends(auth)])
 async def open_account_session(account_id: str) -> dict:
-    """Open that account's screen. 409 when the profile lock is already held."""
+    """Open that account's screen.
+
+    409 when this instance does not report the account, or the profile lock is held.
+    """
     from account_session import InvalidAccount, ScreenUnavailable, SessionHeld, open_session
+    from coto_real import reported_account_ids
+
+    asked = account_id.strip().lower()
+    if asked not in reported_account_ids():
+        print("POST /accounts/session rejected coto_real field=account", flush=True)
+        raise HTTPException(409, "account_not_here")
 
     try:
-        return await open_session(account_id)
+        return await open_session(asked)
     except InvalidAccount:
         raise HTTPException(422, "invalid account") from None
     except SessionHeld:
@@ -326,7 +354,7 @@ async def create(body: JobIn) -> dict:
             if existing.get("order_id") == body.order_id and existing.get("mode") == "dia_operator":
                 return {"job_id": existing["job_id"]}
         job_id = uuid.uuid4().hex
-        jobs[job_id] = {
+        data = {
             "job_id": job_id, "order_id": body.order_id, "status": "queued", "phase": "queued",
             "mode": "dia_operator", "items": [item_payload(i) for i in body.items], "created": time.time(),
             "fulfillment": body.fulfillment,
@@ -334,22 +362,30 @@ async def create(body: JobIn) -> dict:
             "delivery": body.delivery.model_dump() if body.delivery else None,
         }
         if body.city:
-            jobs[job_id]["city"] = body.city.strip()
+            data["city"] = body.city.strip()
         if body.cap_remaining_centavos is not None:
-            jobs[job_id]["cap_remaining_centavos"] = body.cap_remaining_centavos
+            data["cap_remaining_centavos"] = body.cap_remaining_centavos
         if body.approved_goods_centavos is not None:
-            jobs[job_id]["approved_goods_centavos"] = body.approved_goods_centavos
+            data["approved_goods_centavos"] = body.approved_goods_centavos
         if body.shipping_provision_centavos is not None:
-            jobs[job_id]["shipping_provision_centavos"] = body.shipping_provision_centavos
+            data["shipping_provision_centavos"] = body.shipping_provision_centavos
         if body.locked_total_centavos is not None:
-            jobs[job_id]["locked_total_centavos"] = body.locked_total_centavos
+            data["locked_total_centavos"] = body.locked_total_centavos
         if body.basket_hash:
-            jobs[job_id]["basket_hash"] = body.basket_hash
+            data["basket_hash"] = body.basket_hash
         if body.escrow_deadline is not None:
-            jobs[job_id]["escrow_deadline"] = body.escrow_deadline
+            data["escrow_deadline"] = body.escrow_deadline
+        admit(job_id, data)
         await queue.put(job_id)
         return {"job_id": job_id}
     if body.mode == 'coto_real':
+        # This instance only runs an account it reports. A missing id is not coto-1.
+        from coto_real import reported_account_ids
+
+        account_id = (body.account_id or "").strip().lower()
+        if account_id not in reported_account_ids():
+            print("POST /jobs rejected coto_real field=account", flush=True)
+            raise HTTPException(409, "account_not_here")
         home = body.fulfillment != 'pickup'
         city = (body.city or '').strip() or (body.delivery.city.strip() if body.delivery else '')
         if body.shopper is not None or (home and body.delivery is None) or not city:
@@ -359,30 +395,29 @@ async def create(body: JobIn) -> dict:
             if existing.get("order_id") == body.order_id:
                 return {"job_id": existing["job_id"]}
         job_id = uuid.uuid4().hex
-        jobs[job_id] = {
+        data = {
             "job_id": job_id, "order_id": body.order_id, "status": "queued", "phase": "queued",
             "mode": "coto_real", "items": [item_payload(i) for i in body.items], "created": time.time(),
             "fulfillment": body.fulfillment,
             "city": city,
+            "account_id": account_id,
             "delivery": body.delivery.model_dump() if body.delivery else None,
         }
-        account_id = (body.account_id or "").strip().lower()
-        if account_id and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", account_id):
-            jobs[job_id]["account_id"] = account_id
         if body.cap_remaining_centavos is not None:
-            jobs[job_id]["cap_remaining_centavos"] = body.cap_remaining_centavos
+            data["cap_remaining_centavos"] = body.cap_remaining_centavos
         if body.approved_goods_centavos is not None:
-            jobs[job_id]["approved_goods_centavos"] = body.approved_goods_centavos
+            data["approved_goods_centavos"] = body.approved_goods_centavos
         if body.shipping_provision_centavos is not None:
-            jobs[job_id]["shipping_provision_centavos"] = body.shipping_provision_centavos
+            data["shipping_provision_centavos"] = body.shipping_provision_centavos
         if body.locked_total_centavos is not None:
-            jobs[job_id]["locked_total_centavos"] = body.locked_total_centavos
+            data["locked_total_centavos"] = body.locked_total_centavos
         if body.basket_hash:
-            jobs[job_id]["basket_hash"] = body.basket_hash
+            data["basket_hash"] = body.basket_hash
         if body.escrow_deadline is not None:
-            jobs[job_id]["escrow_deadline"] = body.escrow_deadline
+            data["escrow_deadline"] = body.escrow_deadline
         if body.operator_wait_ms is not None:
-            jobs[job_id]["operator_wait_ms"] = body.operator_wait_ms
+            data["operator_wait_ms"] = body.operator_wait_ms
+        admit(job_id, data)
         await queue.put(job_id)
         return {"job_id": job_id}
     if body.shopper is None:
@@ -408,10 +443,10 @@ async def create(body: JobIn) -> dict:
         if j["order_id"] == body.order_id:
             return {"job_id": j["job_id"]}
     job_id = uuid.uuid4().hex
-    jobs[job_id] = {"job_id": job_id, "order_id": body.order_id, "status": "queued", "phase": "queued",
-                    "items": [item_payload(i) for i in body.items], "created": time.time(),
-                    "shopper": body.shopper.model_dump(exclude_none=True),
-                    "card": body.card.model_dump() if body.card else None}
+    admit(job_id, {"job_id": job_id, "order_id": body.order_id, "status": "queued", "phase": "queued",
+                   "items": [item_payload(i) for i in body.items], "created": time.time(),
+                   "shopper": body.shopper.model_dump(exclude_none=True),
+                   "card": body.card.model_dump() if body.card else None})
     await queue.put(job_id)
     return {"job_id": job_id}
 
@@ -544,10 +579,15 @@ async def read(job_id: str) -> dict:
     job = jobs.get(job_id)
     if not job:
         from pay_journal import unknown_job
+        from job_store import missing_job
 
+        # The journal wins: a press already happened, so this must not look like a clean failure.
         remembered = unknown_job(job_id)
         if remembered:
             return remembered
+        stored = missing_job(job_id)
+        if stored:
+            return stored
         raise HTTPException(404, "unknown job")
     return view(job)
 
