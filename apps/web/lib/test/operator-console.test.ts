@@ -554,4 +554,56 @@ describe('operator console', () => {
     assert.equal(dev?.status, 200);
     assert.equal(dev?.rewrite, '/admin-portal/console');
   });
+
+  it('busy row shows account and instance host', async () => {
+    const { accountsPanel } = await import('../admin/operator-console.ts');
+    const reported = {
+      NODE_ENV: 'production',
+      SANDBOX_URLS: 'https://one.example, https://two.example/v1',
+      SANDBOX_TOKEN: 'tok',
+    };
+    const previous = globalThis.fetch;
+    globalThis.fetch = async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url === 'https://two.example/v1/accounts') return Response.json({ ids: ['coto-2'] });
+      if (url.endsWith('/accounts')) return Response.json({ ids: [] });
+      return previous(input);
+    };
+    try {
+      const rows = await accountsPanel(
+        [account({ id: 'coto-2', status: 'busy', currentOrder: 'ab'.repeat(32), lockedAt: 1_700_000_000_000 })],
+        reported,
+      );
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0]?.id, 'coto-2');
+      assert.equal(rows[0]?.status, 'busy');
+      assert.equal(rows[0]?.instance, 'two.example');
+    } finally {
+      globalThis.fetch = previous;
+    }
+  });
+
+  it('an account no instance reports shows as down', async () => {
+    const { accountsPanel } = await import('../admin/operator-console.ts');
+    const reported = {
+      NODE_ENV: 'production',
+      SANDBOX_URLS: 'https://one.example',
+      SANDBOX_TOKEN: 'tok',
+    };
+    const previous = globalThis.fetch;
+    globalThis.fetch = async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url === 'https://one.example/accounts') return Response.json({ ids: ['coto-1'] });
+      if (url.endsWith('/accounts')) return Response.json({ ids: [] });
+      return previous(input);
+    };
+    try {
+      const rows = await accountsPanel([account({ id: 'coto-9', status: 'free' })], reported);
+      assert.equal(rows[0]?.id, 'coto-9');
+      assert.equal(rows[0]?.status, 'down');
+      assert.equal(rows[0]?.instance, null);
+    } finally {
+      globalThis.fetch = previous;
+    }
+  });
 });
