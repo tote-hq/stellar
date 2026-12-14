@@ -742,3 +742,15 @@ describe('operator pool', { concurrency: 1 }, () => {
     }
   });
 });
+
+describe('operator caps that are 0, unset or NaN (#212)', () => {
+  it('orderFitsCaps with an undefined, NaN or 0 cap returns false and never throws', async () => {
+    const { capCentavos, orderFitsCaps } = await import('../checkout/operator-pool.ts');
+    for (const bad of [undefined, Number.NaN, 0, -5, null]) {
+      assert.equal(capCentavos(bad), 0);
+      assert.equal(orderFitsCaps('coto', 1_000, { perOrder: bad as number, daily: 100_000_000 }), false);
+      assert.equal(orderFitsCaps('coto', 1_000, { perOrder: 100_000_000, daily: bad as number }), false);
+    }
+    assert.equal(capCentavos(250_000), 250_000);
+  });
+});

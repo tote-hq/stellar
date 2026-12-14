@@ -347,6 +347,39 @@ describe('coto real quote', () => {
     assert.match(modal, /fieldRef === 'pickup_branch'/);
   });
 
+  it('lock reads the start response without throwing on an empty body (#212)', () => {
+    const modal = readFileSync(join(import.meta.dirname, '../../components/CotoRealModal.tsx'), 'utf8');
+    const startAt = modal.indexOf("'/api/checkout/start'");
+    assert.ok(startAt > 0);
+    const after = modal.slice(startAt, startAt + 600);
+    assert.match(after, /res\.json\(\)\.catch\(/);
+    assert.equal(/await res\.json\(\)\)/.test(after), false);
+  });
+
+  it('after the escrow opens, a failed start shows the refund state, not an enabled Bloquear (#212)', () => {
+    const modal = readFileSync(join(import.meta.dirname, '../../components/CotoRealModal.tsx'), 'utf8');
+    const startAt = modal.indexOf("'/api/checkout/start'");
+    const setAt = modal.lastIndexOf('setOrderId(quote.orderId)', startAt);
+    const escrowAt = modal.lastIndexOf('escrowOpen = true', startAt);
+    assert.ok(setAt > 0 && setAt < startAt, 'orderId is set before the start fetch');
+    assert.ok(escrowAt > 0 && escrowAt < startAt);
+    const after = modal.slice(startAt, modal.indexOf('finally', startAt));
+    assert.match(after, /setLive\(\{ stage: 'refunded' \}\)/);
+    assert.match(after, /if \(escrowOpen\) \{\s*setLive\(\{ stage: 'refunded' \}\)/);
+    const lockAt = modal.indexOf('data-testid="coto-real-lock"');
+    const button = modal.slice(lockAt, modal.indexOf('onClick', lockAt));
+    assert.match(button, /orderId !== null/);
+  });
+
+  it('a failure before the open still shows the error and the button (#212)', () => {
+    const modal = readFileSync(join(import.meta.dirname, '../../components/CotoRealModal.tsx'), 'utf8');
+    const lockFn = modal.slice(modal.indexOf('async function lock'), modal.indexOf('const liveScreen'));
+    const catchAt = lockFn.indexOf('} catch (err) {');
+    const tail = lockFn.slice(catchAt);
+    assert.match(tail, /setError\(/);
+    assert.ok(lockFn.indexOf('escrowOpen = true') > lockFn.indexOf('submitOpen('));
+  });
+
   it('closes a resume-only modal when the order is gone and keeps Pay behind resumeOpen', () => {
     const modal = readFileSync(join(import.meta.dirname, '../../components/CotoRealModal.tsx'), 'utf8');
     assert.match(modal, /resumeOnly \? 'closed'/);

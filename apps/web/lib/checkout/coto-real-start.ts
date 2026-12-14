@@ -10,7 +10,8 @@ import { readOrder, refundOrder } from './escrow-server.ts';
 import { MISSING_CITY_COPY, cotoShopperBody } from './coto-real.ts';
 import { fulfillmentFor, operatorAvailable, storedFulfillmentRunnable } from './mode.ts';
 import {
-  acquire,
+  acquire as poolAcquire,
+  capCentavos,
   queuePosition,
   release,
   reportedSnapshot,
@@ -47,11 +48,19 @@ let readEscrow: EscrowRead = (orderId) => readOrder(orderId);
 let refundEscrow: EscrowRefund = (orderId, order) => refundOrder({ orderId, buyer: order.buyer });
 let startReal: JobStart = (orderId, items, input) => startCotoRealJob(orderId, items, input);
 let lookupProduct: CatalogLookup = (skuId) => cotoPricer().getProduct(skuId);
+let acquire: typeof poolAcquire = poolAcquire;
 
-/** Tests stub the chain read, the refund, the catalog lookup, and the sandbox start. Null restores all four. */
+/** Tests stub the chain read, the refund, the catalog lookup, the sandbox start and the pool acquire. Null restores all five. */
 export function __setCotoRealStartForTests(
-  next: { readOrder?: EscrowRead | null; refund?: EscrowRefund | null; starter?: JobStart | null; catalog?: CatalogLookup | null } | null,
+  next: {
+    readOrder?: EscrowRead | null;
+    refund?: EscrowRefund | null;
+    starter?: JobStart | null;
+    catalog?: CatalogLookup | null;
+    acquire?: typeof poolAcquire | null;
+  } | null,
 ): void {
+  acquire = next?.acquire ?? poolAcquire;
   readEscrow = next?.readOrder ?? ((orderId) => readOrder(orderId));
   refundEscrow = next?.refund ?? ((orderId, order) => refundOrder({ orderId, buyer: order.buyer }));
   startReal = next?.starter ?? ((orderId, items, input) => startCotoRealJob(orderId, items, input));
@@ -128,6 +137,11 @@ async function reportedIds(): Promise<readonly string[]> {
 async function gateOperator(rec: CheckoutRecord, deadlineMs: number): Promise<Response | null> {
   const row = checkoutConfig(await getConfig(), process.env);
   const current = fulfillmentFor('coto', { row, manualAvailable: true, operatorAvailable });
+  // A cap of 0 (or unset, or NaN) refuses every operator order. The quote
+  // already says so with a 400; an order that got past it still refunds here.
+  if (capCentavos(row.caps.coto.per_order_centavos) === 0 || capCentavos(row.caps.coto.daily_centavos) === 0) {
+    return refundLocked(rec);
+  }
   const result = await acquire('coto', rec.orderId, {
     reportedIds: await reportedIds(),
     now: Date.now(),
@@ -222,6 +236,31 @@ async function launchCotoJob(rec: CheckoutRecord, city: string): Promise<Respons
   return Response.json(shown, { headers: { 'cache-control': 'no-store' } });
 }
 
+/**
+ * The escrow is open and the operator gate threw (config, pool, accounts).
+ * Refund it. If the refund throws too, leave jobId none for the status poll
+ * to refund. Either way the shopper gets JSON, never an empty 500 (#212).
+ */
+async function failedGate(rec: CheckoutRecord, err: unknown): Promise<Response> {
+  console.error('[checkout/start] gate', err instanceof Error ? err.name : 'failed');
+  try {
+    return await refundLocked(rec);
+  } catch (refundErr) {
+    console.error('[checkout/start] gate refund', refundErr instanceof Error ? refundErr.name : 'failed');
+    rec.jobId = 'none';
+    rec.error = 'No pudimos arrancar la compra.';
+    delete rec.outcome;
+    try {
+      await checkoutStore().set(rec);
+    } catch (storeErr) {
+      console.error('[checkout/start] gate store', storeErr instanceof Error ? storeErr.name : 'failed');
+    }
+    const shown = cotoShopperBody(rec, 'shopping', null);
+    shown.error = rec.error;
+    return Response.json(shown, { headers: { 'cache-control': 'no-store' } });
+  }
+}
+
 /** Status poll of an order that is still waiting for an account. */
 export async function advanceQueuedOperator(rec: CheckoutRecord): Promise<Response> {
   const deadlineMs = rec.operatorDeadlineMs ?? rec.createdAt + DEFAULT_TIMEOUT_SECS * 1000;
@@ -288,7 +327,12 @@ export async function startCotoRealCheckout(rec: CheckoutRecord, openSig: string
         ? order.deadline * 1000
         : rec.operatorDeadlineMs ?? rec.createdAt + DEFAULT_TIMEOUT_SECS * 1000;
       rec.operatorDeadlineMs = deadlineMs;
-      const gate = await gateOperator(rec, deadlineMs);
+      let gate: Response | null;
+      try {
+        gate = await gateOperator(rec, deadlineMs);
+      } catch (err) {
+        return failedGate(rec, err);
+      }
       if (gate) return gate;
     }
     return launchCotoJob(rec, city);
