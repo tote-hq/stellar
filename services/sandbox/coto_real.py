@@ -1024,43 +1024,17 @@ def _token(account_id: str) -> str:
     return account_id.upper().replace("-", "_")
 
 
-# Transition only: coto-1 used to read COTO_OPS_USER / COTO_OPS_PASSWORD. Remove
-# this fallback once Railway has OPERATOR_COTO_1_* and the legacy pair is gone.
-_LEGACY_USER = "COTO_OPS_USER"
-_LEGACY_PASSWORD = "COTO_OPS_PASSWORD"
-_legacy_noted = False
-
-
-def _complete(user, password) -> bool:
-    return bool(str(user or "").strip()) and bool(str(password or "").strip())
-
-
-def _coto_pair(account_id: str, env) -> tuple[str, str, bool]:
-    """(user, password, legacy) for one account. The pair is never mixed.
-
-    coto-1 falls back to the legacy pair, as a unit, only when its
-    OPERATOR_COTO_1_* pair is incomplete.
-    """
+def _coto_pair(account_id: str, env) -> tuple[str, str]:
+    """(user, password) for one account, from OPERATOR_<ID>_* only."""
     token = _token(account_id)
-    user = env.get(f"OPERATOR_{token}_USER") or ""
-    password = env.get(f"OPERATOR_{token}_PASSWORD") or ""
-    if account_id == "coto-1" and not _complete(user, password):
-        legacy_user = env.get(_LEGACY_USER) or ""
-        legacy_password = env.get(_LEGACY_PASSWORD) or ""
-        if _complete(legacy_user, legacy_password):
-            return legacy_user, legacy_password, True
-    return user, password, False
+    return env.get(f"OPERATOR_{token}_USER") or "", env.get(f"OPERATOR_{token}_PASSWORD") or ""
 
 
 def credentials_for(account_id, env=None) -> tuple[str, str, str]:
     """Return (account id, user, password). The user is never logged."""
-    global _legacy_noted
     env = os.environ if env is None else env
     aid = canonical_account_id(account_id)
-    user, password, legacy = _coto_pair(aid, env)
-    if legacy and not _legacy_noted:
-        _legacy_noted = True
-        print(f"coto-creds source=legacy account={aid}", flush=True)
+    user, password = _coto_pair(aid, env)
     return aid, user, password
 
 
@@ -1072,10 +1046,6 @@ def _credential_gate(account_id: str, kind: str) -> str:
 def reported_account_ids(env=None) -> list[str]:
     """Ids that have both a user and a password set. Values are not returned."""
     env = os.environ if env is None else env
-    ids: list[str] = []
-    user, password, _legacy = _coto_pair("coto-1", env)
-    if _complete(user, password):
-        ids.append("coto-1")
     found: list[str] = []
     for key, value in env.items():
         if not key.startswith("OPERATOR_") or not key.endswith("_USER"):
@@ -1086,10 +1056,8 @@ def reported_account_ids(env=None) -> list[str]:
         secret = (env.get(f"OPERATOR_{token}_PASSWORD") or "").strip()
         if str(value or "").strip() and secret:
             found.append(token.lower().replace("_", "-"))
-    for item in sorted(found):
-        if item not in ids:
-            ids.append(item)
-    return ids
+    # coto-1 first, the rest sorted, each once.
+    return sorted(set(found), key=lambda item: (item != "coto-1", item))
 
 
 def _crash_line(exc: BaseException) -> str:
