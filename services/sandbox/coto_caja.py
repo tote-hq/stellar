@@ -40,6 +40,25 @@ def _stop(reason: str, **extra) -> dict:
     return out
 
 
+PAGE_TIMEOUT = "page_timeout"
+
+
+def page_timeout() -> dict:
+    """The named stop for a page call that did not land (tote-hq/changuito-tasks#272)."""
+    return {"needs_human": True, "reason": PAGE_TIMEOUT}
+
+
+async def page_call(awaitable) -> bool:
+    """False when a Playwright call times out or fails. AssertionError (test doubles) still raises."""
+    try:
+        await awaitable
+    except AssertionError:
+        raise
+    except Exception:
+        return False
+    return True
+
+
 async def _click(locator) -> bool:
     """False when the click does not land. A Playwright timeout must not crash the job."""
     try:
@@ -175,7 +194,8 @@ async def advance_to_cvv(page, fulfillment: str, *, resume: bool = False) -> dic
     """
     if resume and await _visible(page.locator("#securityCodeField"), _RESUME_MS):
         return {"ok": True, "at": "cvv"}
-    await page.goto(_CAJA_URL, wait_until="domcontentloaded")
+    if not await page_call(page.goto(_CAJA_URL, wait_until="domcontentloaded")):
+        return page_timeout()
     if not await _visible(page.locator("app-cuantica-checkout-main"), _MAIN_MS):
         return _stop("caja_step_timeout", step="entrega")
 

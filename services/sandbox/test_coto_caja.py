@@ -605,6 +605,20 @@ class CotoCajaTest(unittest.TestCase):
         self.assertEqual(out, {"needs_human": True, "reason": "caja_step_timeout", "step": "cuotas"})
         self.assertEqual(buf.getvalue().strip(), "caja step=cuotas next=?")
 
+class _GotoTimesOut(Page):
+    async def goto(self, url, wait_until=None):
+        self.events.append(("goto", url))
+        raise Exception("Timeout 30000ms exceeded.")
+
+
+class CajaPageTimeoutTest(unittest.TestCase):
+    # tote-hq/changuito-tasks#272
+    def test_caja_goto_timeout_is_a_page_timeout_stop(self):
+        page = _GotoTimesOut()
+        out = _run(page)
+        self.assertEqual(out, {"needs_human": True, "reason": "page_timeout"})
+        self.assertEqual([e for e in page.events if e[0] != "goto"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
