@@ -37,8 +37,8 @@ class OperatorPoolTest(unittest.TestCase):
         job = {"job_id": "job-coto-2", "account_id": "coto-2", "items": []}
         env = {
             "COTO_REAL_LIVE": "1",
-            "COTO_OPS_USER": "ops-user",
-            "COTO_OPS_PASSWORD": "ops-secret",
+            "OPERATOR_COTO_1_USER": "ops-user",
+            "OPERATOR_COTO_1_PASSWORD": "ops-secret",
             "OPERATOR_COTO_2_USER": "sentinel-user-coto-2",
             "OPERATOR_COTO_2_PASSWORD": "sentinel-pass-coto-2",
         }
@@ -67,8 +67,8 @@ class OperatorPoolTest(unittest.TestCase):
         job = {"job_id": "job-coto-1", "items": []}
         env = {
             "COTO_REAL_LIVE": "1",
-            "COTO_OPS_USER": "ops-user",
-            "COTO_OPS_PASSWORD": "ops-secret",
+            "OPERATOR_COTO_1_USER": "ops-user",
+            "OPERATOR_COTO_1_PASSWORD": "ops-secret",
             "OPERATOR_COTO_2_USER": "sentinel-user-coto-2",
             "OPERATOR_COTO_2_PASSWORD": "sentinel-pass-coto-2",
         }
@@ -81,8 +81,8 @@ class OperatorPoolTest(unittest.TestCase):
         from coto_real import reported_account_ids
 
         env = {
-            "COTO_OPS_USER": "ops-user",
-            "COTO_OPS_PASSWORD": "ops-secret",
+            "OPERATOR_COTO_1_USER": "ops-user",
+            "OPERATOR_COTO_1_PASSWORD": "ops-secret",
             "OPERATOR_COTO_2_USER": "second",
             "OPERATOR_COTO_2_PASSWORD": "second-secret",
             "OPERATOR_COTO_3_USER": "third",

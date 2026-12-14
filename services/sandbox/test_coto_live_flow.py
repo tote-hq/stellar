@@ -675,5 +675,208 @@ class PageTimeoutTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(page.clicks, ["card"])
 
 
+
+# ---- T2/T3: the login form is filled from the account's own variables ------
+
+_LOGIN_USER = "login-user-sentinel"
+_LOGIN_PASSWORD = "login-password-sentinel"
+
+
+class _LoginField:
+    def __init__(self, page, name):
+        self.page = page
+        self.name = name
+        self.first = self
+
+    def _present(self):
+        return self.name is not None and self.name in self.page.values
+
+    async def count(self):
+        return 1 if self._present() else 0
+
+    async def is_visible(self):
+        return self._present()
+
+    async def wait_for(self, state="visible", timeout=None):
+        return None
+
+    async def input_value(self):
+        return self.page.values[self.name]
+
+    async def fill(self, value):
+        self.page.fills.append(self.name)
+        self.page.values[self.name] = value
+
+
+class _LoginButton:
+    def __init__(self, page, shown):
+        self.page = page
+        self.shown = shown
+        self.first = self
+
+    async def count(self):
+        return 1 if self.shown else 0
+
+    async def is_visible(self):
+        return self.shown
+
+    async def wait_for(self, state="visible", timeout=None):
+        return None
+
+    async def click(self):
+        self.page.clicks.append("Ingresar")
+        if self.page.clear_on_click:
+            self.page.values["password"] = ""
+
+
+class _Nothing:
+    first = None
+
+    def __init__(self):
+        self.first = self
+
+    async def count(self):
+        return 0
+
+    async def is_visible(self):
+        return False
+
+    async def inner_text(self):
+        return ""
+
+
+class _Frame(_Nothing):
+    def __init__(self, shown):
+        super().__init__()
+        self.shown = shown
+
+    async def count(self):
+        return 1 if self.shown else 0
+
+    async def is_visible(self):
+        return self.shown
+
+
+class LoginPage:
+    """Coto's /ingresar with a user field, a password field and Ingresar."""
+
+    def __init__(self, *, password_field=True, captcha=False, clear_on_click=False):
+        self.values = {"user": ""}
+        if password_field:
+            self.values["password"] = ""
+        self.captcha = captcha
+        self.clear_on_click = clear_on_click
+        self.fills = []
+        self.clicks = []
+        self.urls = []
+
+    async def goto(self, url, wait_until=None):
+        self.urls.append(url)
+
+    async def wait_for_timeout(self, _ms):
+        return None
+
+    async def evaluate(self, _script, _url):
+        return None
+
+    def get_by_label(self, pattern):
+        if pattern.search("Contraseña"):
+            return _LoginField(self, "password")
+        if pattern.search("Usuario"):
+            return _LoginField(self, "user")
+        return _LoginField(self, None)
+
+    def get_by_role(self, role, name=None):
+        if role == "button" and name is not None and name.search("Ingresar"):
+            return _LoginButton(self, True)
+        return _Nothing()
+
+    def locator(self, selector):
+        if "recaptcha" in selector.lower():
+            return _Frame(self.captcha)
+        return _Nothing()
+
+
+class _Out:
+    async def __call__(self, _page, log=None):
+        return "out"
+
+
+def _login_driver(page):
+    return LiveCotoDriver(page, _LOGIN_USER, _LOGIN_PASSWORD)
+
+
+class FillLoginFormTest(unittest.IsolatedAsyncioTestCase):
+    async def test_fill_login_form_fills_both_fields(self):
+        from coto_live import fill_login_form
+
+        page = LoginPage()
+        self.assertTrue(await fill_login_form(page, _LOGIN_USER, _LOGIN_PASSWORD))
+        self.assertEqual(page.values, {"user": _LOGIN_USER, "password": _LOGIN_PASSWORD})
+        self.assertEqual(page.clicks, [])
+
+    async def test_fill_login_form_only_empty_keeps_typed_value(self):
+        from coto_live import fill_login_form
+
+        page = LoginPage()
+        page.values["user"] = "typed"
+        self.assertTrue(await fill_login_form(page, _LOGIN_USER, _LOGIN_PASSWORD, only_empty=True))
+        self.assertEqual(page.values, {"user": "typed", "password": _LOGIN_PASSWORD})
+        self.assertEqual(page.fills, ["password"])
+        self.assertEqual(page.clicks, [])
+
+    async def test_fill_login_form_missing_field_returns_false(self):
+        from coto_live import fill_login_form
+
+        page = LoginPage(password_field=False)
+        self.assertFalse(await fill_login_form(page, _LOGIN_USER, _LOGIN_PASSWORD))
+        self.assertEqual(page.fills, [])
+        self.assertEqual(page.values, {"user": ""})
+
+
+class LoginStopTest(unittest.IsolatedAsyncioTestCase):
+    async def _login(self, page, driver=None):
+        from unittest.mock import patch
+
+        driver = driver or _login_driver(page)
+        with patch("coto_live.api_session", _Out()):
+            return driver, await driver.login()
+
+    async def test_login_stop_with_captcha_reports_login_captcha(self):
+        page = LoginPage(captcha=True, clear_on_click=True)
+        _driver, out = await self._login(page)
+        self.assertEqual(out, {"needs_human": True, "reason": "login_captcha"})
+        self.assertEqual(page.values["password"], _LOGIN_PASSWORD)
+        self.assertEqual(page.clicks, ["Ingresar"])
+
+    async def test_login_stop_without_captcha_stays_login_unverified(self):
+        page = LoginPage(captcha=False, clear_on_click=True)
+        _driver, out = await self._login(page)
+        self.assertEqual(out, {"needs_human": True, "reason": "login_unverified"})
+        self.assertEqual(page.values["password"], _LOGIN_PASSWORD)
+        self.assertEqual(page.clicks, ["Ingresar"])
+
+    async def test_poll_login_refills_cleared_fields_without_clicking(self):
+        from unittest.mock import patch
+
+        page = LoginPage(captcha=True, clear_on_click=True)
+        driver, _out = await self._login(page)
+        clicks = list(page.clicks)
+        page.values["user"] = ""
+        page.values["password"] = ""
+        with patch("coto_live.api_session", _Out()):
+            polled = await driver.poll("login")
+        self.assertEqual(polled, {"waiting": True})
+        self.assertEqual(page.values, {"user": _LOGIN_USER, "password": _LOGIN_PASSWORD})
+        self.assertEqual(page.clicks, clicks)
+
+    async def test_one_ingresar_per_job_still_holds(self):
+        page = LoginPage(captcha=True, clear_on_click=True)
+        driver, _first = await self._login(page)
+        _driver, second = await self._login(page, driver)
+        self.assertEqual(second, {"needs_human": True, "reason": "login_unverified"})
+        self.assertEqual(page.clicks, ["Ingresar"])
+
+
 if __name__ == "__main__":
     unittest.main()

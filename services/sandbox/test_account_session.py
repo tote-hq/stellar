@@ -533,5 +533,207 @@ class AccountSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(_COOKIE, "\n".join(self.launch.order))
 
 
+
+# ---- T4: the account screen fills the login form -----------------------------
+
+_FORM_USER = "SCREEN-USER-SENTINEL"
+_FORM_PASS = "SCREEN-PASS-SENTINEL"
+_NO_CREDS = {
+    "OPERATOR_COTO_1_USER": "",
+    "OPERATOR_COTO_1_PASSWORD": "",
+    "COTO_OPS_USER": "",
+    "COTO_OPS_PASSWORD": "",
+}
+_CREDS = {**_NO_CREDS, "OPERATOR_COTO_1_USER": _FORM_USER, "OPERATOR_COTO_1_PASSWORD": _FORM_PASS}
+
+
+class _FormField:
+    def __init__(self, page, name):
+        self.page = page
+        self.name = name
+        self.first = self
+
+    async def count(self):
+        return 1 if self.name in self.page.values else 0
+
+    async def is_visible(self):
+        return self.name in self.page.values
+
+    async def input_value(self):
+        return self.page.values[self.name]
+
+    async def fill(self, value):
+        self.page.fills.append(self.name)
+        self.page.values[self.name] = value
+
+
+class FormPage(FakePage):
+    """/ingresar with both fields. Ingresar is counted and must stay at zero."""
+
+    def __init__(self, box, order=None):
+        super().__init__(box, order)
+        self.values = {"user": "", "password": ""}
+        self.fills: list[str] = []
+        self.clicks: list[str] = []
+
+    def get_by_label(self, pattern):
+        if pattern.search("Contraseña"):
+            return _FormField(self, "password")
+        if pattern.search("Usuario"):
+            return _FormField(self, "user")
+        return _FormField(self, None)
+
+    def get_by_role(self, role, name=None):
+        page = self
+
+        class _Button:
+            first = None
+
+            async def count(self):
+                return 1
+
+            async def click(self):
+                page.clicks.append("Ingresar")
+
+        button = _Button()
+        button.first = button
+        return button
+
+
+class FormLaunch(FakeLaunch):
+    async def __call__(self, profile: str):
+        self.profiles.append(profile)
+        self.page = FormPage(self.box, self.order)
+        self.context = FakeContext(self.page, self.order)
+        return self.context, self.page
+
+
+class AccountScreenFillTest(unittest.IsolatedAsyncioTestCase):
+    _printed: list[str] = []
+
+    async def asyncSetUp(self):
+        self.account = "coto-1"
+        self.box = _Box(_out_payload())
+        self.launch = FormLaunch(self.box)
+
+    async def asyncTearDown(self):
+        from account_session import _SESSIONS, close_session
+        from coto_live import _account_lock
+
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            for account_id in list(_SESSIONS):
+                await close_session(account_id)
+        AccountScreenFillTest._printed.append(buf.getvalue())
+        lock = _account_lock(self.account)
+        if lock.locked():
+            lock.release()
+
+    async def _open(self, env, clock=None):
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        from account_session import open_session
+
+        buf = io.StringIO()
+        with patch.dict(os.environ, env), redirect_stdout(buf):
+            kwargs = {"launch": self.launch}
+            if clock is not None:
+                kwargs.update(sleep=clock.sleep, now_ms=clock.now_ms)
+            view = await open_session(self.account, **kwargs)
+        text = buf.getvalue()
+        AccountScreenFillTest._printed.append(text)
+        return view, text
+
+    async def test_open_session_fills_form_when_out(self):
+        with _profile_env():
+            view, _text = await self._open(_CREDS)
+        page = self.launch.page
+        self.assertEqual(page.values, {"user": _FORM_USER, "password": _FORM_PASS})
+        self.assertEqual(page.clicks, [])
+        self.assertEqual(set(view), {"open", "session", "since"})
+        blob = json.dumps(view)
+        self.assertNotIn(_FORM_USER, blob)
+        self.assertNotIn(_FORM_PASS, blob)
+
+    async def test_open_session_without_credentials_opens_as_today(self):
+        with _profile_env():
+            view, text = await self._open(_NO_CREDS)
+        self.assertTrue(view["open"])
+        self.assertIn("account-session fill=missing account=coto-1", text)
+        self.assertEqual(self.launch.page.fills, [])
+
+    async def test_open_session_skips_fill_when_in(self):
+        self.box.value = _in_payload()
+        with _profile_env():
+            view, text = await self._open(_CREDS)
+        self.assertEqual(view["session"], "in")
+        self.assertEqual(self.launch.page.fills, [])
+        self.assertNotIn("fill=missing", text)
+
+    async def test_idle_loop_refills_only_empty_fields(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        clock = FakeClock()
+        with _profile_env():
+            await self._open(_CREDS, clock)
+            page = self.launch.page
+            page.values = {"user": "typed-by-operator", "password": ""}
+            page.fills.clear()
+            buf = io.StringIO()
+            with patch.dict(os.environ, _CREDS), redirect_stdout(buf):
+                await _pump(clock, 5)
+            AccountScreenFillTest._printed.append(buf.getvalue())
+        self.assertEqual(page.values, {"user": "typed-by-operator", "password": _FORM_PASS})
+        self.assertEqual(page.fills, ["password"])
+        self.assertEqual(page.clicks, [])
+
+    async def test_idle_loop_fill_error_does_not_close_screen(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        from account_session import session_state
+
+        async def boom(*_args, **_kwargs):
+            raise RuntimeError(f"detail {_FORM_PASS}")
+
+        clock = FakeClock()
+        with _profile_env():
+            await self._open(_CREDS, clock)
+            buf = io.StringIO()
+            with patch.dict(os.environ, _CREDS), patch("account_session.fill_login_form", boom), redirect_stdout(buf):
+                await _pump(clock, 5)
+            text = buf.getvalue()
+            AccountScreenFillTest._printed.append(text)
+            self.assertTrue((await session_state(self.account))["open"])
+        self.assertIn("account-session refill failed account=coto-1 error=RuntimeError", text)
+        self.assertNotIn("detail", text)
+        self.assertNotIn(_FORM_PASS, text)
+
+    async def test_account_session_logs_no_values(self):
+        # Reruns 16-20 here so the check does not depend on test order.
+        for name in (
+            "test_open_session_fills_form_when_out",
+            "test_open_session_without_credentials_opens_as_today",
+            "test_open_session_skips_fill_when_in",
+            "test_idle_loop_refills_only_empty_fields",
+            "test_idle_loop_fill_error_does_not_close_screen",
+        ):
+            await self.asyncSetUp()
+            await getattr(self, name)()
+            await self.asyncTearDown()
+        blob = "".join(AccountScreenFillTest._printed)
+        self.assertIn("account-session open account=coto-1", blob)
+        self.assertNotIn(_FORM_USER, blob)
+        self.assertNotIn(_FORM_PASS, blob)
+
+
 if __name__ == "__main__":
     unittest.main()
