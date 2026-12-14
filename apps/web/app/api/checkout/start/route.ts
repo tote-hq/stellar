@@ -183,9 +183,9 @@ async function postStart(req: Request): Promise<Response> {
     if (!order) return Response.json({ error: 'Todavía no vemos el pago en la red.' }, { status: 409 });
     if (order.buyer !== rec.buyer) return Response.json({ error: 'El pago no es de esta billetera.' }, { status: 403 });
     if (order.status !== 'open') return Response.json({ error: 'Ese pedido ya está cerrado.' }, { status: 409 });
-    if (order.amount < BigInt(rec.amount)) return Response.json({ error: 'El monto bloqueado no alcanza.' }, { status: 409 });
+    if (order.amount < BigInt(rec.amount)) return Response.json({ error: 'El monto pagado no alcanza.' }, { status: 409 });
     if (order.basketHash !== rec.basketHash) {
-      return Response.json({ error: 'El changuito bloqueado no es el cotizado.' }, { status: 409 });
+      return Response.json({ error: 'El changuito pagado no es el cotizado.' }, { status: 409 });
     }
 
     rec.openSig = typeof body?.openSig === 'string' ? body.openSig : rec.openSig;

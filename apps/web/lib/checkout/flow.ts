@@ -49,12 +49,12 @@ export function announcedPhase(shown: string | null, incoming: string | null): s
 export function flowLabels(lang: 'es' | 'en', flow: SteppedFlow): string[] {
   if (lang === 'en') {
     return flow === 'headless'
-      ? ['Sign in', 'Confirm and lock', 'Preparing', 'Card', 'Paying']
-      : ['Sign in', 'Confirm and lock', 'Preparing', 'Card', 'Día session'];
+      ? ['Sign in', 'Confirm and pay', 'Preparing', 'Card', 'Paying']
+      : ['Sign in', 'Confirm and pay', 'Preparing', 'Card', 'Día session'];
   }
   return flow === 'headless'
-    ? ['Entrar', 'Confirmar y bloquear', 'Preparando', 'Tarjeta', 'Pagando']
-    : ['Entrar', 'Confirmar y bloquear', 'Preparando', 'Tarjeta', 'Sesión de Día'];
+    ? ['Entrar', 'Confirmar y pagar', 'Preparando', 'Tarjeta', 'Pagando']
+    : ['Entrar', 'Confirmar y pagar', 'Preparando', 'Tarjeta', 'Sesión de Día'];
 }
 
 export function flowScreen(

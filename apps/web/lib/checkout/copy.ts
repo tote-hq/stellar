@@ -71,7 +71,7 @@ export interface EscrowCopy {
 
 const ES: EscrowCopy = {
   title: 'Confirmar la compra',
-  steps: ['Entrar', 'Confirmar y bloquear', 'Comprar'],
+  steps: ['Entrar', 'Confirmar y pagar', 'Comprar'],
   loginLead: 'Entrá con tu email. Te creamos una billetera de prueba y nosotros pagamos las comisiones.',
   loginCta: 'Entrar con email',
   preparing: 'Preparando el pedido…',
@@ -79,7 +79,7 @@ const ES: EscrowCopy = {
   shippingLabel: 'Envío',
   totalLabel: 'Total en Día',
   rateLabel: 'Cotización',
-  lockLabel: 'Se bloquean',
+  lockLabel: 'Pagás',
   rateNote: (source) => `Cotización ${source} del momento. El envío es el que cobra Día a tu código postal.`,
   diaTitle: 'Tu cuenta de Día',
   diaLead:
@@ -111,9 +111,9 @@ const ES: EscrowCopy = {
   short: 'No te alcanza. Cargá USDC de prueba para seguir.',
   faucetCta: 'Cargar 50 USDC de prueba',
   faucetWorking: 'Cargando…',
-  lockCta: (amount) => `Bloquear ${amount} USDC y comprar`,
+  lockCta: (amount) => `Pagar ${amount} USDC`,
   locking: 'Firmando en tu billetera…',
-  lockedNote: 'USDC bloqueado en el escrow.',
+  lockedNote: 'Pago recibido. Queda en garantía hasta que se haga el pedido.',
   phases: {
     queued: 'En la fila para comprar…',
     login: 'Entrando a Día…',
@@ -132,7 +132,7 @@ const ES: EscrowCopy = {
   refundedLead: 'El escrow devolvió tus USDC a tu billetera.',
   causeLabel: 'Motivo:',
   declinedLead: 'Día rechazó el pago con tarjeta. El escrow devolvió tus USDC a tu billetera.',
-  lockTx: 'Bloqueo',
+  lockTx: 'Pago',
   settleTx: 'Liberación',
   refundTx: 'Devolución',
   close: 'Cerrar',
@@ -144,7 +144,7 @@ const ES: EscrowCopy = {
   },
   alertBody: {
     resolver_failed:
-      'La compra terminó, pero no pudimos liberar o devolver el escrow. Lo seguimos intentando solo y ya nos llegó el aviso. Tus USDC siguen bloqueados, no se pierden: si no se resuelve, vuelven a tu billetera cuando vence el pedido (1 hora).',
+      'La compra terminó, pero no pudimos liberar o devolver el escrow. Lo seguimos intentando solo y ya nos llegó el aviso. Tus USDC siguen en garantía, no se pierden: si no se resuelve, vuelven a tu billetera cuando vence el pedido (1 hora).',
     stuck:
       'La compra lleva más de 15 minutos sin terminar. Tus USDC siguen seguros en el escrow y nos llegó el aviso. Podés cerrar esta ventana: si no se resuelve, vuelven a tu billetera cuando vence el pedido (1 hora).',
   },
@@ -152,7 +152,7 @@ const ES: EscrowCopy = {
 
 const EN: EscrowCopy = {
   title: 'Confirm the purchase',
-  steps: ['Sign in', 'Confirm and lock', 'Shop'],
+  steps: ['Sign in', 'Confirm and pay', 'Shop'],
   loginLead: 'Sign in with your email. We create a test wallet for you and cover the fees.',
   loginCta: 'Sign in with email',
   preparing: 'Preparing the order…',
@@ -160,7 +160,7 @@ const EN: EscrowCopy = {
   shippingLabel: 'Delivery',
   totalLabel: 'Total at Día',
   rateLabel: 'Rate',
-  lockLabel: 'To lock',
+  lockLabel: 'You pay',
   rateNote: (source) => `Live ${source} rate. Delivery is what Día charges to your postal code.`,
   diaTitle: 'Your Día account',
   diaLead:
@@ -191,9 +191,9 @@ const EN: EscrowCopy = {
   short: "Not enough. Load test USDC to continue.",
   faucetCta: 'Load 50 test USDC',
   faucetWorking: 'Loading…',
-  lockCta: (amount) => `Lock ${amount} USDC and shop`,
+  lockCta: (amount) => `Pay ${amount} USDC`,
   locking: 'Signing in your wallet…',
-  lockedNote: 'USDC locked in the escrow.',
+  lockedNote: 'Payment received. It is held until the order is placed.',
   phases: {
     queued: 'Waiting in line to shop…',
     login: 'Signing in to Día…',
@@ -212,7 +212,7 @@ const EN: EscrowCopy = {
   refundedLead: 'The escrow returned your USDC to your wallet.',
   causeLabel: 'Reason:',
   declinedLead: 'Día declined the card payment. The escrow returned your USDC to your wallet.',
-  lockTx: 'Lock',
+  lockTx: 'Payment',
   settleTx: 'Release',
   refundTx: 'Refund',
   close: 'Close',
@@ -224,7 +224,7 @@ const EN: EscrowCopy = {
   },
   alertBody: {
     resolver_failed:
-      "The purchase finished, but we couldn't release or refund the escrow. We keep retrying on our own and we've been alerted. Your USDC is still locked, not lost: if this doesn't clear, it goes back to your wallet when the order expires (1 hour).",
+      "The purchase finished, but we couldn't release or refund the escrow. We keep retrying on our own and we've been alerted. Your USDC is still held, not lost: if this doesn't clear, it goes back to your wallet when the order expires (1 hour).",
     stuck:
       "The purchase has been running for over 15 minutes. Your USDC is safe in the escrow and we've been alerted. You can close this window: if it doesn't clear, it goes back to your wallet when the order expires (1 hour).",
   },
@@ -272,7 +272,7 @@ const SCREEN_ES: ScreenCopy = {
     'La tienda confirma el pedido',
   ],
   approveTitle: 'Aprobás el total',
-  approveLead: 'El total de abajo es el que se bloquea. Si la tienda cobra otra cosa, te lo preguntamos antes de pagar.',
+  approveLead: 'El total de abajo es el que pagás. Si la tienda cobra otra cosa, te lo preguntamos antes de pagar.',
   questionTitle: 'El total cambió',
   storeLabel: 'En la tienda',
   approvedLabel: 'Aprobado',
@@ -298,7 +298,7 @@ const SCREEN_EN: ScreenCopy = {
     'The store confirms the order',
   ],
   approveTitle: 'You approve the total',
-  approveLead: 'The total below is what gets locked. If the store charges something else, we ask you before paying.',
+  approveLead: 'The total below is what you pay. If the store charges something else, we ask you before paying.',
   questionTitle: 'The total changed',
   storeLabel: 'At the store',
   approvedLabel: 'Approved',
