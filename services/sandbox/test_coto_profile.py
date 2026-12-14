@@ -349,6 +349,55 @@ class ProfileRunTest(unittest.IsolatedAsyncioTestCase):
             self._restore()
 
 
+class DataRootTraverseTest(unittest.TestCase):
+    """#277: the browser user must reach its profile under SANDBOX_DATA_DIR."""
+
+    def setUp(self):
+        import coto_live
+
+        coto_live._PATH_REPAIRED = False
+
+    def _mode(self, path):
+        return stat.S_IMODE(os.stat(path).st_mode)
+
+    def test_profile_dir_repairs_a_locked_data_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chmod(tmp, 0o700)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                got = coto_profile_dir("coto-1", {"SANDBOX_DATA_DIR": tmp})
+            # The locked root gains execute bits only: 0700 becomes 0711.
+            self.assertEqual(self._mode(tmp), 0o711)
+            self.assertEqual(self._mode(os.path.join(tmp, "coto-profiles")) & 0o011, 0o011)
+            self.assertEqual(self._mode(got), 0o700)
+            self.assertIn("coto-profile path=repaired", out.getvalue())
+            self.assertNotIn(tmp, out.getvalue())
+
+    def test_profile_dir_leaves_a_traversable_root_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chmod(tmp, 0o755)
+            os.makedirs(os.path.join(tmp, "coto-profiles"), mode=0o755)
+            os.chmod(os.path.join(tmp, "coto-profiles"), 0o755)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                coto_profile_dir("coto-1", {"SANDBOX_DATA_DIR": tmp})
+            self.assertEqual(self._mode(tmp), 0o755)
+            self.assertEqual(out.getvalue(), "")
+
+    def test_store_then_profile_keeps_profile_reachable(self):
+        from job_store import JobStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chmod(tmp, 0o755)
+            store = JobStore(os.path.join(tmp, "jobs.sqlite3"))
+            try:
+                with redirect_stdout(io.StringIO()):
+                    coto_profile_dir("coto-1", {"SANDBOX_DATA_DIR": tmp})
+                self.assertEqual(self._mode(tmp) & 0o001, 0o001)
+            finally:
+                store.db.close()
+
+
 class _CookiePage:
     """A page that can answer the delivery read, so the job opens the store."""
 

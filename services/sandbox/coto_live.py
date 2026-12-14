@@ -11,6 +11,7 @@ import inspect
 import os
 import re
 import socket
+import stat
 import time
 import unicodedata
 from collections.abc import Mapping
@@ -157,9 +158,35 @@ def coto_profile_dir(account_id, env) -> str | None:
     if _ACCOUNT_ID.fullmatch(text) is None:
         return None
     path = Path(root) / "coto-profiles" / text
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _keep_traversable(Path(root), path.parent)
     path.mkdir(parents=True, exist_ok=True)
     os.chmod(path, 0o700)
     return str(path)
+
+
+_PATH_REPAIRED = False
+
+
+def _keep_traversable(*dirs: Path) -> None:
+    """Chromium runs as the browser user and must reach its profile (#277).
+
+    Adds only the execute bit for group and others; never read or write. The
+    path is not logged.
+    """
+    global _PATH_REPAIRED
+    repaired = False
+    for directory in dirs:
+        try:
+            mode = stat.S_IMODE(os.stat(directory).st_mode)
+            if mode & 0o011 != 0o011:
+                os.chmod(directory, mode | 0o011)
+                repaired = True
+        except OSError:
+            continue
+    if repaired and not _PATH_REPAIRED:
+        _PATH_REPAIRED = True
+        print("coto-profile path=repaired", flush=True)
 
 
 def _account_lock(account_id: str) -> asyncio.Lock:

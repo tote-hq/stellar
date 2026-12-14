@@ -53,8 +53,11 @@ def snapshot(job: dict) -> dict:
 class JobStore:
     def __init__(self, path: str):
         directory = Path(path).parent
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(directory, 0o700)
+        # The parent is SANDBOX_DATA_DIR, shared with the Coto profiles that the
+        # browser user must traverse. Create it private when missing; never
+        # narrow one that exists (#277: a chmod 0700 here stopped Chromium).
+        if not directory.exists():
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path = path
         self.db = sqlite3.connect(path)
         os.chmod(path, 0o600)
