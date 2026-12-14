@@ -349,6 +349,49 @@ class ProfileRunTest(unittest.IsolatedAsyncioTestCase):
             self._restore()
 
 
+    async def test_run_live_guards_before_goto(self):
+        """#279: the password guard is on the context before the first page load."""
+        from unittest.mock import patch
+
+        events = []
+
+        class _Guarded(_CookieContext):
+            async def add_init_script(self, script=None, path=None):
+                self.events.append("init_script")
+
+        context = _Guarded(events)
+
+        class _Seeing(_Chromium):
+            async def launch_persistent_context(self, profile, **_kwargs):
+                return context
+
+        chromium = _Seeing({"started": asyncio.Event(), "release": asyncio.Event()}, context=context)
+        self._playwright(chromium)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                wrapper = os.path.join(tmp, "browser.sh")
+                open(wrapper, "w").close()
+                job = {"job_id": "job-guard", "account_id": "coto-1", "items": [], "delivery": {}}
+                env = {"MANUAL_CHROMIUM_WRAPPER": wrapper, "DISPLAY": ":99", "SANDBOX_DATA_DIR": tmp}
+                out = io.StringIO()
+
+                async def _goes(*args, **kwargs):
+                    await context.pages[0].goto("https://www.coto.com.ar/")
+                    return await _done()
+
+                with patch.dict(os.environ, env, clear=False):
+                    with patch("coto_live.run_coto_real", _goes):
+                        with redirect_stdout(out):
+                            await run_live(
+                                job, user="u", password="p", token="", origin="https://sandbox.example",
+                            )
+                self.assertIn("init_script", events)
+                self.assertIn("goto", events)
+                self.assertLess(events.index("init_script"), events.index("goto"))
+                self.assertIn("coto-guard password=on account=coto-1", out.getvalue())
+        finally:
+            self._restore()
+
 class DataRootTraverseTest(unittest.TestCase):
     """#277: the browser user must reach its profile under SANDBOX_DATA_DIR."""
 

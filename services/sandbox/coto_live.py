@@ -165,6 +165,52 @@ def coto_profile_dir(account_id, env) -> str | None:
     return str(path)
 
 
+
+# Coto's login form has a "Mostrar contraseña" eye that turns the filled
+# password into plain text inside the shared operator viewer (#279). This init
+# script hides the eye and turns any password field back to type=password.
+# It never reads an input's value.
+PASSWORD_GUARD_JS = r"""
+(() => {
+  const css = 'a.show-pass, [title="Mostrar contraseña"] { display: none !important; pointer-events: none !important; }';
+  const addStyle = () => {
+    if (document.getElementById('changuito-password-guard')) return;
+    const style = document.createElement('style');
+    style.id = 'changuito-password-guard';
+    style.textContent = css;
+    (document.head || document.documentElement).appendChild(style);
+  };
+  const watched = new WeakSet();
+  const keep = (input) => {
+    if (watched.has(input)) return;
+    watched.add(input);
+    new MutationObserver(() => {
+      if (input.getAttribute('type') !== 'password') input.setAttribute('type', 'password');
+    }).observe(input, { attributes: true, attributeFilter: ['type'] });
+  };
+  const scan = () => {
+    addStyle();
+    document.querySelectorAll('input[type=password]').forEach(keep);
+  };
+  new MutationObserver(scan).observe(document, { childList: true, subtree: true });
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', scan);
+  scan();
+})();
+"""
+
+
+async def guard_password_fields(context) -> bool:
+    """Register PASSWORD_GUARD_JS on every page of `context`. Never raises."""
+    add = getattr(context, "add_init_script", None)
+    if add is None:
+        return False
+    try:
+        await add(script=PASSWORD_GUARD_JS)
+    except Exception:
+        return False
+    return True
+
+
 _PATH_REPAIRED = False
 
 
@@ -1304,6 +1350,8 @@ async def run_live(job, *, user: str, password: str, token: str, origin: str) ->
                 print(f"coto-profile lock={state} account={account}", flush=True)
                 context = await playwright.chromium.launch_persistent_context(profile, **launched)
                 close = context.close
+                guarded = await guard_password_fields(context)
+                print(f"coto-guard password={'on' if guarded else 'off'} account={account}", flush=True)
             else:
                 browser = await playwright.chromium.launch(**launched)
                 close = browser.close

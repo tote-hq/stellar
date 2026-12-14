@@ -803,5 +803,80 @@ class AccountScreenProfileLockTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(tmp, text)
 
 
+class AccountScreenPasswordGuardTest(unittest.IsolatedAsyncioTestCase):
+    """#279: the account screen's Chromium hides Coto's show-password eye."""
+
+    async def test_account_launch_guards_before_ingresar(self):
+        import io
+        import sys
+        from contextlib import redirect_stdout
+        from types import ModuleType
+        from account_session import _launch
+        from coto_live import PASSWORD_GUARD_JS, coto_profile_dir
+
+        events = []
+
+        class _Page:
+            pass
+
+        class _Ctx:
+            pages = [_Page()]
+
+            async def add_init_script(self, script=None, path=None):
+                events.append(("init_script", script))
+
+            async def add_cookies(self, _cookies):
+                events.append(("add_cookies", None))
+
+            async def close(self):
+                events.append(("close", None))
+
+        class _Chromium:
+            executable_path = "/nowhere/chrome"
+
+            async def launch_persistent_context(self, profile, **_kwargs):
+                events.append(("launch", None))
+                return _Ctx()
+
+        class _Pw:
+            chromium = _Chromium()
+
+            async def start(self):
+                return self
+
+            async def stop(self):
+                events.append(("stop", None))
+
+        previous = {name: sys.modules.get(name) for name in ("playwright", "playwright.async_api")}
+        api = ModuleType("playwright.async_api")
+        api.async_playwright = lambda: _Pw()
+        sys.modules["playwright"] = previous["playwright"] or ModuleType("playwright")
+        sys.modules["playwright.async_api"] = api
+        out = io.StringIO()
+        try:
+            with _profile_env() as tmp:
+                wrapper = os.path.join(tmp, "browser.sh")
+                open(wrapper, "w").close()
+                os.environ["MANUAL_CHROMIUM_WRAPPER"] = wrapper
+                try:
+                    profile = coto_profile_dir("coto-1", os.environ)
+                    with redirect_stdout(out):
+                        hold, _page = await _launch(profile)
+                    await hold.close()
+                finally:
+                    os.environ.pop("MANUAL_CHROMIUM_WRAPPER", None)
+                self.assertNotIn(tmp, out.getvalue())
+        finally:
+            for name, module in previous.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+        names = [name for name, _ in events]
+        self.assertEqual(names[:2], ["launch", "init_script"])
+        self.assertEqual(events[1][1], PASSWORD_GUARD_JS)
+        self.assertIn("coto-guard password=on account=coto-1", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

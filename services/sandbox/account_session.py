@@ -33,6 +33,7 @@ from coto_live import (
     clear_stale_profile_lock,
     coto_profile_dir,
     fill_login_form,
+    guard_password_fields,
 )
 
 # Twenty minutes without a connected viewer. The relay refreshes `viewer_seen`
@@ -330,6 +331,11 @@ async def _launch(profile: str):
             executable_path=wrapper,
             headless=False,
             env=_chromium_env(binary),
+        )
+        guarded = await guard_password_fields(context)
+        print(
+            f"coto-guard password={'on' if guarded else 'off'} account={os.path.basename(profile)}",
+            flush=True,
         )
         await restore_session_cookies(context, profile, _now_ms())
         page = context.pages[0] if context.pages else await context.new_page()
