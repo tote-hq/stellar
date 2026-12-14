@@ -37,12 +37,12 @@ export function openFailureMessage(err: unknown): string {
   if (/insufficient lamports/i.test(t)) {
     return 'Tu billetera no tiene SOL suficiente para abrir el pedido. Cargá USDC de prueba arriba y volvé a intentar.';
   }
-  if (/insufficient funds/i.test(t)) return 'No te alcanza el USDC para bloquear este pedido.';
+  if (/insufficient funds/i.test(t)) return 'No te alcanza el USDC para este pedido.';
   if (/blockhash not found|block height exceeded|expired/i.test(t)) {
     return 'La firma tardó demasiado y la transacción venció. Probá de nuevo.';
   }
   if (/already in use/i.test(t)) return 'Ese pedido ya está abierto.';
-  return 'No pudimos bloquear el pago. Probá de nuevo.';
+  return 'No pudimos procesar el pago. Probá de nuevo.';
 }
 
 const PHASE: Record<string, string> = {

@@ -500,7 +500,7 @@ describe('coto real quote', () => {
     assert.match(modal, /setErrorCode\(typeof body\.code === 'string' \? body\.code : null\)/);
   });
 
-  it('after the escrow opens, a failed start shows the refund screen and not Bloquear', () => {
+  it('after the escrow opens, a failed start shows the refund screen and not the pay button', () => {
     const modal = readFileSync(join(import.meta.dirname, '../../components/CotoRealModal.tsx'), 'utf8');
     const lockFn = modal.slice(modal.indexOf('async function lock()'), modal.indexOf('const liveScreen'));
     const openAt = lockFn.indexOf('submitOpen');
@@ -512,7 +512,7 @@ describe('coto real quote', () => {
     const lockAt = modal.indexOf('data-testid="coto-real-lock"');
     const gateAt = modal.lastIndexOf("resume === 'fresh' && !orderId", lockAt);
     assert.ok(gateAt !== -1 && gateAt < lockAt);
-    assert.match(modal, /Bloquear/);
+    assert.match(modal, /Pagar \$\{amount\} y preparar el pedido/);
     assert.match(modal, /Te devolvimos el pago|stage: 'refunded'/);
   });
 

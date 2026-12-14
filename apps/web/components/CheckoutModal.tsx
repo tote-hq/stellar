@@ -399,7 +399,7 @@ export function CheckoutModal({
       setDia(EMPTY_LOGIN); // sent once; nothing to keep it for
       setStep('shopping');
     } catch (e) {
-      console.warn('[checkout] lock failed', e);
+      console.warn('[checkout] open failed', e);
       track('failure', { code: lockFailureCode(e instanceof Error ? e.message : '') });
       setError(e instanceof OpenConfirmationPending
         ? (lang === 'en' ? 'Your wallet approval was received, but confirmation is still pending. We are checking this order. You do not need to sign or pay again.'
@@ -653,8 +653,8 @@ export function CheckoutModal({
                 </p>
               ) : null}
               <p className="ck-note" data-testid="manual-fee-disclosure">{manual ? (lang === 'en'
-                ? 'Lock 0.10 test USDC for checkout preparation. The fee is charged when the browser is ready, even if you never open it, abandon, or DIA declines payment. You then have 15 minutes to pay DIA with your own card. Preparation failures refund the fee.'
-                : 'Bloqueás 0,10 USDC de prueba por preparar el pago. La comisión se cobra cuando el navegador está listo, aunque no lo abras, abandones o DIA rechace el pago. Tenés 15 minutos para pagar en DIA con tu tarjeta. Si falla la preparación, devolvemos la comisión.') : copy.escrowNote}</p>
+                ? 'Pay 0.10 test USDC for checkout preparation. The fee is charged when the browser is ready, even if you never open it, abandon, or DIA declines payment. You then have 15 minutes to pay DIA with your own card. Preparation failures refund the fee.'
+                : 'Pagás 0,10 USDC de prueba por preparar el pago. La comisión se cobra cuando el navegador está listo, aunque no lo abras, abandones o DIA rechace el pago. Tenés 15 minutos para pagar en DIA con tu tarjeta. Si falla la preparación, devolvemos la comisión.') : copy.escrowNote}</p>
 
               {/* A Coto mock never logs into Día. needsDia is already false
                   and the quote mode is mock, so the Día branch below would
@@ -740,7 +740,7 @@ export function CheckoutModal({
                   >
                     {step === 'locking' ? (pendingOpen ? (lang === 'en' ? 'Checking confirmation…' : 'Consultando confirmación…') : copy.locking)
                       : pendingOpen ? (lang === 'en' ? 'Check payment and resume' : 'Consultar pago y continuar')
-                      : manual ? (lang === 'en' ? 'Lock 0.10 test USDC and prepare checkout' : 'Bloquear 0,10 USDC de prueba y preparar el pago') : copy.lockCta(quote.amountDisplay)}
+                      : manual ? (lang === 'en' ? 'Pay 0.10 test USDC and prepare checkout' : 'Pagar 0,10 USDC de prueba y preparar el pago') : copy.lockCta(quote.amountDisplay)}
                   </button>
                 </div>
               )}
