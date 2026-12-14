@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 # America/Argentina/Buenos_Aires is a fixed UTC-3 offset.
 _ART = timezone(timedelta(hours=-3))
 _DEFAULT_CONSOLE = "https://admin.changuito.me/console"
-_LOGIN_REASONS = {"login_unverified", "coto_logged_out"}
+_LOGIN_REASONS = {"login_unverified", "login_captcha", "coto_logged_out"}
 _KIND_LABELS = {
     "captcha": "resolver la verificación",
     "card": "completar la tarjeta (CVV)",

@@ -819,8 +819,8 @@ class ViewerIsolationTest(unittest.IsolatedAsyncioTestCase):
             env = {
                 "MANUAL_CHROMIUM_WRAPPER": missing,
                 "COTO_REAL_LIVE": "1",
-                "COTO_OPS_USER": "ops-user",
-                "COTO_OPS_PASSWORD": "ops-secret",
+                "OPERATOR_COTO_1_USER": "ops-user",
+                "OPERATOR_COTO_1_PASSWORD": "ops-secret",
             }
             with patch.dict(os.environ, env, clear=False):
                 out = await run_live(job, user="ops-user", password="ops-secret", token="", origin="https://sandbox.example")

@@ -8,6 +8,12 @@ driving. The viewer key is `acct-<id>`.
 Session cookies are put back on the context before `/ingresar` and written
 into the profile on close. The close line carries the count, never a cookie.
 
+When the session is out, the login form is filled from the account's own
+variables (`coto_real.credentials_for`), and refilled on each idle wake if a
+reCAPTCHA cleared it. Ingresar is never pressed here: the operator solves the
+check and presses it. The credentials stay in this Chromium; they are never
+put in the view, a response, or a log line.
+
 Nothing here logs a cookie, a credential, an address, or a page URL.
 """
 
@@ -19,7 +25,8 @@ import time
 
 from coto_api import api_session
 from coto_cookies import restore_session_cookies, save_session_cookies
-from coto_live import _ACCOUNT_ID, _account_lock, _chromium_env, coto_profile_dir
+import coto_real
+from coto_live import _ACCOUNT_ID, _account_lock, _chromium_env, coto_profile_dir, fill_login_form
 
 # Twenty minutes without a connected viewer. The relay refreshes `viewer_seen`
 # while the socket is open, so a person at the screen keeps it up.
@@ -87,6 +94,34 @@ def _last_activity(record: dict) -> int:
     return since
 
 
+async def _fill(account_id: str, page, *, only_empty: bool) -> bool:
+    """Fill the login form with this account's variables. Never clicks."""
+    _aid, user, password = coto_real.credentials_for(account_id)
+    if not user or not password:
+        return False
+    return await fill_login_form(page, user, password, only_empty=only_empty)
+
+
+def _quiet(_line: str) -> None:
+    """The idle wake reads the session every few seconds; its shape line is noise."""
+
+
+async def _refill(account_id: str, record: dict) -> None:
+    """Put back what a reCAPTCHA cleared. A person's typing is kept."""
+    try:
+        page = record.get("page")
+        if page is None or await api_session(page, log=_quiet) != "out":
+            return
+        await _fill(account_id, page, only_empty=True)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        print(
+            f"account-session refill failed account={account_id} error={type(exc).__name__}",
+            flush=True,
+        )
+
+
 async def _idle_close(account_id: str, generation: int, sleep, now_ms) -> None:
     try:
         while True:
@@ -97,6 +132,7 @@ async def _idle_close(account_id: str, generation: int, sleep, now_ms) -> None:
             if now_ms() - _last_activity(record) >= IDLE_MS:
                 await close_session(account_id)
                 return
+            await _refill(account_id, record)
     except asyncio.CancelledError:
         return
 
@@ -113,6 +149,18 @@ async def _view(record: dict) -> dict:
     if session not in ("in", "out", "unknown"):
         session = "unknown"
     return {"open": True, "session": session, "since": record["since"]}
+
+
+async def _open_fill(account_id: str, page) -> None:
+    """Fill the form when the session is out. A failure opens the screen as before."""
+    try:
+        if await api_session(page) != "out":
+            return
+        filled = await _fill(account_id, page, only_empty=False)
+    except Exception:
+        filled = False
+    if not filled:
+        print(f"account-session fill=missing account={account_id}", flush=True)
 
 
 def _release(account_id: str, lock) -> None:
@@ -153,6 +201,7 @@ async def open_session(account_id: str, *, launch=None, sleep=None, now_ms=None)
                 flush=True,
             )
             raise ScreenUnavailable() from None
+        await _open_fill(text, page)
         since = clock()
         generation = _next_generation()
         # needs_human is operator control: the viewer gate forwards input.

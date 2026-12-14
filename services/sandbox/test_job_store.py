@@ -22,7 +22,7 @@ def _deps() -> bool:
 
 def _env(data: str | None):
     """One reported account. clear=True drops a data dir inherited from the machine."""
-    env = {"COTO_OPS_USER": "ops-user", "COTO_OPS_PASSWORD": "ops-pass"}
+    env = {"OPERATOR_COTO_1_USER": "ops-user", "OPERATOR_COTO_1_PASSWORD": "ops-pass"}
     if data is not None:
         env["SANDBOX_DATA_DIR"] = data
     return patch.dict(os.environ, env, clear=True)

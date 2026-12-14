@@ -43,6 +43,12 @@ _CHALLENGE_LABELS = {
     "unknown": "Hace falta una persona para continuar el pago.",
     "takeover": "Control tomado por un operador",
 }
+# Operator copy for a named stop, where the stop says more than its kind.
+# login_captcha: the sandbox already filled the form from the account's own
+# variables, so the operator never needs the password.
+_STOP_REASON_LABELS = {
+    "login_captcha": "Usuario y contraseña ya están completos. Resolvé la verificación y tocá Ingresar.",
+}
 # otp and bank_push have no screen to keep open, so five minutes is the store's
 # default when the page states none. The others use the ten-minute ceiling.
 _SHORT_CHALLENGE_MS = 5 * 60_000
@@ -69,6 +75,7 @@ _STOP_REASONS = {
     "caja_card_missing",
     "caja_step_timeout",
     "login_unverified",
+    "login_captcha",
     "coto_logged_out",
     "page_timeout",
 }
@@ -535,7 +542,7 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
     job["challenge"] = _open_challenge(
         kind,
         start,
-        label=_CHALLENGE_LABELS.get(kind, _CHALLENGE_LABELS["unknown"]),
+        label=(_STOP_REASON_LABELS.get(reason) if isinstance(reason, str) else None) or _CHALLENGE_LABELS.get(kind, _CHALLENGE_LABELS["unknown"]),
         field_ref=field_ref,
         wait_ms=_operator_wait_ms(job),
     )
@@ -1008,25 +1015,57 @@ async def run_coto_real(job, driver, *, now_ms: Now, sleep: Sleep, log: Log,
 
 
 def canonical_account_id(raw) -> str:
-    """coto-1 is today's COTO_OPS login. Any other id is OPERATOR_<ID>_*."""
+    """An empty id is coto-1. Every id reads OPERATOR_<ID>_*, so coto-1 is OPERATOR_COTO_1_*."""
     text = str(raw or "").strip().lower()
     return text or "coto-1"
 
 
+def _token(account_id: str) -> str:
+    return account_id.upper().replace("-", "_")
+
+
+# Transition only: coto-1 used to read COTO_OPS_USER / COTO_OPS_PASSWORD. Remove
+# this fallback once Railway has OPERATOR_COTO_1_* and the legacy pair is gone.
+_LEGACY_USER = "COTO_OPS_USER"
+_LEGACY_PASSWORD = "COTO_OPS_PASSWORD"
+_legacy_noted = False
+
+
+def _complete(user, password) -> bool:
+    return bool(str(user or "").strip()) and bool(str(password or "").strip())
+
+
+def _coto_pair(account_id: str, env) -> tuple[str, str, bool]:
+    """(user, password, legacy) for one account. The pair is never mixed.
+
+    coto-1 falls back to the legacy pair, as a unit, only when its
+    OPERATOR_COTO_1_* pair is incomplete.
+    """
+    token = _token(account_id)
+    user = env.get(f"OPERATOR_{token}_USER") or ""
+    password = env.get(f"OPERATOR_{token}_PASSWORD") or ""
+    if account_id == "coto-1" and not _complete(user, password):
+        legacy_user = env.get(_LEGACY_USER) or ""
+        legacy_password = env.get(_LEGACY_PASSWORD) or ""
+        if _complete(legacy_user, legacy_password):
+            return legacy_user, legacy_password, True
+    return user, password, False
+
+
 def credentials_for(account_id, env=None) -> tuple[str, str, str]:
     """Return (account id, user, password). The user is never logged."""
+    global _legacy_noted
     env = os.environ if env is None else env
     aid = canonical_account_id(account_id)
-    if aid == "coto-1":
-        return aid, env.get("COTO_OPS_USER") or "", env.get("COTO_OPS_PASSWORD") or ""
-    token = aid.upper().replace("-", "_")
-    return aid, env.get(f"OPERATOR_{token}_USER") or "", env.get(f"OPERATOR_{token}_PASSWORD") or ""
+    user, password, legacy = _coto_pair(aid, env)
+    if legacy and not _legacy_noted:
+        _legacy_noted = True
+        print(f"coto-creds source=legacy account={aid}", flush=True)
+    return aid, user, password
 
 
 def _credential_gate(account_id: str, kind: str) -> str:
-    if account_id == "coto-1":
-        return "COTO_OPS_USER" if kind == "user" else "COTO_OPS_PASSWORD"
-    token = account_id.upper().replace("-", "_")
+    token = _token(account_id)
     return f"OPERATOR_{token}_USER" if kind == "user" else f"OPERATOR_{token}_PASSWORD"
 
 
@@ -1034,7 +1073,8 @@ def reported_account_ids(env=None) -> list[str]:
     """Ids that have both a user and a password set. Values are not returned."""
     env = os.environ if env is None else env
     ids: list[str] = []
-    if (env.get("COTO_OPS_USER") or "").strip() and (env.get("COTO_OPS_PASSWORD") or "").strip():
+    user, password, _legacy = _coto_pair("coto-1", env)
+    if _complete(user, password):
         ids.append("coto-1")
     found: list[str] = []
     for key, value in env.items():

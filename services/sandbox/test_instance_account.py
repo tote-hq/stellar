@@ -22,7 +22,7 @@ def _only_coto_1():
     """One reported account, and no operator vars inherited from the machine."""
     return patch.dict(
         os.environ,
-        {"COTO_OPS_USER": "ops-user", "COTO_OPS_PASSWORD": "ops-pass"},
+        {"OPERATOR_COTO_1_USER": "ops-user", "OPERATOR_COTO_1_PASSWORD": "ops-pass"},
         clear=True,
     )
 

@@ -400,6 +400,47 @@ def _branch_options(branches: list, city: str) -> list:
     return options
 
 
+_LOGIN_USER_LABEL = re.compile(r"Documento|E-mail|Usuario", re.I)
+_LOGIN_PASSWORD_LABEL = re.compile(r"Contraseña", re.I)
+_RECAPTCHA_FRAME = 'iframe[src*="recaptcha"], iframe[title*="reCAPTCHA"]'
+
+
+async def _field_empty(field) -> bool:
+    try:
+        return not (await field.input_value())
+    except Exception:
+        return False
+
+
+async def fill_login_form(page, user: str, password: str, *, only_empty: bool = False) -> bool:
+    """Put the account's user and password into Coto's login form.
+
+    Fields are found by label. With only_empty, a field that already holds a
+    value keeps it, so a person's typing is never overwritten. Returns False
+    when either field is missing. Never clicks, and never logs a value or the
+    page URL.
+    """
+    try:
+        user_box = page.get_by_label(_LOGIN_USER_LABEL)
+        password_box = page.get_by_label(_LOGIN_PASSWORD_LABEL)
+        if await user_box.count() == 0 or await password_box.count() == 0:
+            return False
+        for box, value in ((user_box.first, user), (password_box.first, password)):
+            if only_empty and not await _field_empty(box):
+                continue
+            await box.fill(value)
+        return True
+    except Exception:
+        return False
+
+
+async def _recaptcha_visible(page) -> bool:
+    try:
+        return await _locator_visible(page.locator(_RECAPTCHA_FRAME))
+    except Exception:
+        return False
+
+
 class LiveCotoDriver:
     def __init__(self, page, user: str, password: str):
         self.page = page
@@ -470,6 +511,11 @@ class LiveCotoDriver:
             await self.page.wait_for_timeout(1000)
             if await api_session(self.page) == "in":
                 return {"ok": True}
+        # Still out. A reCAPTCHA may have cleared the form: put the values
+        # back so the operator only solves the check and presses Ingresar.
+        await fill_login_form(self.page, self._user, self._password, only_empty=True)
+        if await classify_challenge(self.page) == "captcha" or await _recaptcha_visible(self.page):
+            return {"needs_human": True, "reason": "login_captcha"}
         return {"needs_human": True, "reason": "login_unverified"}
 
     async def _login_form(self) -> dict:
@@ -485,16 +531,13 @@ class LiveCotoDriver:
 
     async def _submit_login_form(self) -> dict:
         await self.page.goto("https://www.coto.com.ar/ingresar", wait_until="domcontentloaded")
-        user = self.page.get_by_label(re.compile(r"Documento|E-mail|Usuario", re.I))
-        password = self.page.get_by_label(re.compile(r"Contraseña", re.I))
+        user = self.page.get_by_label(_LOGIN_USER_LABEL)
         try:
             await user.first.wait_for(state="visible", timeout=LOGIN_FORM_MS)
         except Exception:
             pass
-        if await user.count() == 0 or await password.count() == 0:
+        if not await fill_login_form(self.page, self._user, self._password):
             return {"needs_human": True}
-        await user.first.fill(self._user)
-        await password.first.fill(self._password)
         button = self.page.get_by_role("button", name=re.compile(r"^Ingresar$", re.I))
         try:
             await button.first.wait_for(state="visible", timeout=5_000)
@@ -1007,8 +1050,13 @@ class LiveCotoDriver:
             return {"cleared": True} if await self._cvv_visible() else {"waiting": True}
         # No OTP and no captcha is not a solved login. Cleared only when the
         # delivery read says the session is in. Unknown stays waiting.
+        # A reCAPTCHA that clears the form gets the values back within one
+        # poll. Ingresar is never pressed here: that stays the operator's.
         if where == "login":
-            return {"cleared": True} if await api_session(self.page) == "in" else {"waiting": True}
+            if await api_session(self.page) == "in":
+                return {"cleared": True}
+            await fill_login_form(self.page, self._user, self._password, only_empty=True)
+            return {"waiting": True}
         placed = await self._order_id()
         if placed:
             return {"placed": placed}

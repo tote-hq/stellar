@@ -393,15 +393,15 @@ class CotoRealTest(unittest.TestCase):
 
         job = {"job_id": "job-gates", "items": []}
         buf = io.StringIO()
-        env = {"COTO_REAL_LIVE": "0", "COTO_OPS_USER": "", "COTO_OPS_PASSWORD": "present"}
+        env = {"COTO_REAL_LIVE": "0", "OPERATOR_COTO_1_USER": "", "OPERATOR_COTO_1_PASSWORD": "present"}
         with patch.dict(os.environ, env, clear=False):
             with redirect_stdout(buf):
                 asyncio.run(coto_real_worker(job))
         text = buf.getvalue()
         self.assertEqual(text.count("coto-pay gate=COTO_REAL_LIVE"), 1)
-        self.assertEqual(text.count("coto-pay gate=COTO_OPS_USER"), 1)
+        self.assertEqual(text.count("coto-pay gate=OPERATOR_COTO_1_USER"), 1)
         self.assertNotIn("coto-pay gate=job_card", text)
-        self.assertNotIn("coto-pay gate=COTO_OPS_PASSWORD", text)
+        self.assertNotIn("coto-pay gate=OPERATOR_COTO_1_PASSWORD", text)
         self.assertNotIn("ops_unavailable", text)
         self.assertNotIn("present", text)
         self.assertEqual(job["status"], "failed")
@@ -420,7 +420,7 @@ class CotoRealTest(unittest.TestCase):
             raise RuntimeError("secret-ish text")
 
         job = {"job_id": "job-crash", "items": [{"name": "Leche", "sku": "1"}]}
-        env = {"COTO_REAL_LIVE": "1", "COTO_OPS_USER": "ops-user", "COTO_OPS_PASSWORD": "ops-secret"}
+        env = {"COTO_REAL_LIVE": "1", "OPERATOR_COTO_1_USER": "ops-user", "OPERATOR_COTO_1_PASSWORD": "ops-secret"}
         buf = io.StringIO()
         with patch.dict(os.environ, env, clear=False):
             with patch("coto_live.run_live", crashing_run_live):
@@ -446,7 +446,7 @@ class CotoRealTest(unittest.TestCase):
             return {}
 
         job = {"job_id": "job-off", "items": [{"sku": "1"}]}
-        env = {"COTO_REAL_LIVE": "0", "COTO_OPS_USER": "ops-user", "COTO_OPS_PASSWORD": "ops-secret"}
+        env = {"COTO_REAL_LIVE": "0", "OPERATOR_COTO_1_USER": "ops-user", "OPERATOR_COTO_1_PASSWORD": "ops-secret"}
         with patch.dict(os.environ, env, clear=False):
             with patch("coto_live.run_live", fake_run_live):
                 asyncio.run(coto_real_worker(job))
@@ -479,7 +479,7 @@ class CotoRealTest(unittest.TestCase):
             }
 
         job = {"job_id": "job-live", "items": [{"name": "Leche", "quantity": 1, "sku": "1"}]}
-        env = {"COTO_REAL_LIVE": "1", "COTO_OPS_USER": "ops-user", "COTO_OPS_PASSWORD": "ops-secret"}
+        env = {"COTO_REAL_LIVE": "1", "OPERATOR_COTO_1_USER": "ops-user", "OPERATOR_COTO_1_PASSWORD": "ops-secret"}
         with patch.dict(os.environ, env, clear=False):
             with patch("coto_live.run_live", fake_run_live):
                 asyncio.run(coto_real_worker(job))
@@ -850,7 +850,7 @@ class CotoRealPostTest(unittest.IsolatedAsyncioTestCase):
             city="CABA",
             account_id="coto-1",
         )
-        with patch.dict(os.environ, {"COTO_OPS_USER": "ops-user", "COTO_OPS_PASSWORD": "ops-pass"}):
+        with patch.dict(os.environ, {"OPERATOR_COTO_1_USER": "ops-user", "OPERATOR_COTO_1_PASSWORD": "ops-pass"}):
             created = await create(no_card)
             self.assertIn("job_id", created)
             stored = jobs[created["job_id"]]
@@ -898,7 +898,7 @@ class CotoRealPostTest(unittest.IsolatedAsyncioTestCase):
             city="CABA",
             account_id="coto-1",
         )
-        with patch.dict(os.environ, {"COTO_OPS_USER": "ops-user", "COTO_OPS_PASSWORD": "ops-pass"}):
+        with patch.dict(os.environ, {"OPERATOR_COTO_1_USER": "ops-user", "OPERATOR_COTO_1_PASSWORD": "ops-pass"}):
             created = await create(body)
         try:
             stored = jobs[created["job_id"]]
@@ -926,7 +926,7 @@ class CotoRealPostTest(unittest.IsolatedAsyncioTestCase):
             JobIn(order_id="order-wait-high-226", operator_wait_ms=7_200_000, **base)
 
         body = JobIn(order_id="order-wait-ok-226", operator_wait_ms=45 * 60_000, **base)
-        with patch.dict(os.environ, {"COTO_OPS_USER": "ops-user", "COTO_OPS_PASSWORD": "ops-pass"}):
+        with patch.dict(os.environ, {"OPERATOR_COTO_1_USER": "ops-user", "OPERATOR_COTO_1_PASSWORD": "ops-pass"}):
             created = await create(body)
             try:
                 self.assertEqual(jobs[created["job_id"]]["operator_wait_ms"], 45 * 60_000)
@@ -1690,6 +1690,123 @@ class LiveLoginWaitTest(unittest.TestCase):
         source = inspect.getsource(LiveCotoDriver.login)
         self.assertNotIn("log(", source)
         self.assertNotIn("print(", source)
+
+
+class OperatorCotoCredentialsTest(unittest.TestCase):
+    """T1: every Coto account reads OPERATOR_COTO_<N>_*; coto-1 keeps a legacy fallback."""
+
+    USER = "USER-VALUE-SENTINEL"
+    PASSWORD = "PASSWORD-VALUE-SENTINEL"
+    LEGACY_USER = "LEGACY-USER-SENTINEL"
+    LEGACY_PASSWORD = "LEGACY-PASSWORD-SENTINEL"
+    _seen = []
+
+    def setUp(self):
+        import coto_real
+
+        coto_real._legacy_noted = False
+
+    def _run(self, fn):
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            out = fn()
+        text = buf.getvalue()
+        OperatorCotoCredentialsTest._seen.append(text)
+        return out, text
+
+    def _new(self):
+        return {"OPERATOR_COTO_1_USER": self.USER, "OPERATOR_COTO_1_PASSWORD": self.PASSWORD}
+
+    def _legacy(self):
+        return {"COTO_OPS_USER": self.LEGACY_USER, "COTO_OPS_PASSWORD": self.LEGACY_PASSWORD}
+
+    def test_coto_1_reads_operator_coto_1_pair(self):
+        from coto_real import credentials_for
+
+        out, text = self._run(lambda: credentials_for("coto-1", self._new()))
+        self.assertEqual(out, ("coto-1", self.USER, self.PASSWORD))
+        self.assertNotIn("source=legacy", text)
+
+    def test_coto_1_falls_back_to_legacy_pair_when_new_pair_incomplete(self):
+        from coto_real import credentials_for
+
+        env = self._legacy()
+        out, text = self._run(lambda: (credentials_for("coto-1", env), credentials_for("coto-1", env)))
+        self.assertEqual(out[0], ("coto-1", self.LEGACY_USER, self.LEGACY_PASSWORD))
+        self.assertEqual(out[1], ("coto-1", self.LEGACY_USER, self.LEGACY_PASSWORD))
+        self.assertEqual(text.count("coto-creds source=legacy account=coto-1"), 1)
+
+    def test_new_pair_wins_over_legacy(self):
+        from coto_real import credentials_for
+
+        env = {**self._legacy(), **self._new()}
+        out, text = self._run(lambda: credentials_for("coto-1", env))
+        self.assertEqual(out, ("coto-1", self.USER, self.PASSWORD))
+        self.assertNotIn("coto-creds", text)
+
+    def test_pairs_are_never_mixed(self):
+        from coto_real import credentials_for
+
+        env = {**self._legacy(), "OPERATOR_COTO_1_USER": self.USER, "OPERATOR_COTO_1_PASSWORD": ""}
+        out, _text = self._run(lambda: credentials_for("coto-1", env))
+        self.assertEqual(out, ("coto-1", self.LEGACY_USER, self.LEGACY_PASSWORD))
+
+    def test_reported_ids_list_coto_1_once(self):
+        from coto_real import reported_account_ids
+
+        env = {
+            **self._legacy(),
+            **self._new(),
+            "OPERATOR_COTO_2_USER": "u2-sentinel",
+            "OPERATOR_COTO_2_PASSWORD": "p2-sentinel",
+        }
+        out, _text = self._run(lambda: reported_account_ids(env))
+        self.assertEqual(out, ["coto-1", "coto-2"])
+        legacy_only, _ = self._run(lambda: reported_account_ids(self._legacy()))
+        self.assertEqual(legacy_only, ["coto-1"])
+        mixed = {"OPERATOR_COTO_1_USER": self.USER, "COTO_OPS_PASSWORD": self.LEGACY_PASSWORD}
+        none, _ = self._run(lambda: reported_account_ids(mixed))
+        self.assertEqual(none, [])
+
+    def test_gate_names_the_new_variable(self):
+        from coto_real import coto_real_worker
+
+        job = {"job_id": "job-gate-new", "items": []}
+        with patch.dict(os.environ, {"COTO_REAL_LIVE": "1"}, clear=True):
+            _out, text = self._run(lambda: asyncio.run(coto_real_worker(job)))
+        self.assertIn("coto-pay gate=OPERATOR_COTO_1_USER", text)
+        self.assertIn("coto-pay gate=OPERATOR_COTO_1_PASSWORD", text)
+        self.assertNotIn("COTO_OPS", text)
+        self.assertEqual(job["result"]["code"], "ops_unavailable")
+
+    def test_login_captcha_is_a_stop_reason(self):
+        from coto_real import _STOP_REASON_LABELS, _STOP_REASONS
+
+        self.assertIn("login_captcha", _STOP_REASONS)
+        copy = _STOP_REASON_LABELS["login_captcha"]
+        self.assertIn("Ingresar", copy)
+        for value in (self.USER, self.PASSWORD, self.LEGACY_USER, self.LEGACY_PASSWORD):
+            self.assertNotIn(value, copy)
+
+    def test_no_value_in_any_log(self):
+        # Reruns tests 1-6 and checks everything they printed.
+        for name in (
+            "test_coto_1_reads_operator_coto_1_pair",
+            "test_coto_1_falls_back_to_legacy_pair_when_new_pair_incomplete",
+            "test_new_pair_wins_over_legacy",
+            "test_pairs_are_never_mixed",
+            "test_reported_ids_list_coto_1_once",
+            "test_gate_names_the_new_variable",
+        ):
+            self.setUp()
+            getattr(self, name)()
+        blob = "".join(OperatorCotoCredentialsTest._seen)
+        self.assertIn("coto-creds source=legacy", blob)
+        for value in (self.USER, self.PASSWORD, self.LEGACY_USER, self.LEGACY_PASSWORD, "u2-sentinel", "p2-sentinel"):
+            self.assertNotIn(value, blob)
 
 
 if __name__ == "__main__":
