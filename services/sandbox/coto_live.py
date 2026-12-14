@@ -10,6 +10,7 @@ import asyncio
 import inspect
 import os
 import re
+import socket
 import time
 import unicodedata
 from collections.abc import Mapping
@@ -163,6 +164,55 @@ def coto_profile_dir(account_id, env) -> str | None:
 
 def _account_lock(account_id: str) -> asyncio.Lock:
     return _PROFILE_LOCKS.setdefault(account_id, asyncio.Lock())
+
+
+_PROFILE_SINGLETONS = ("SingletonLock", "SingletonSocket", "SingletonCookie")
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def clear_stale_profile_lock(profile: str, *, hostname=None, pid_alive=None) -> str:
+    """Remove a Chromium profile lock no live process here holds.
+
+    The profile sits on a volume that outlives the container. A Chromium killed
+    by a redeploy leaves SingletonLock -> "<host>-<pid>", and the next container
+    has another host name, so Chromium reads the profile as in use elsewhere and
+    exits at start. Callers hold the account lock, and browser.sh kills every
+    browser process before a launch. Only the three Singleton entries are ever
+    removed; links are never followed. Returns "none", "kept" or "cleared".
+    Nothing here logs the host, the pid or the path.
+    """
+    lock = os.path.join(profile, "SingletonLock")
+    if not os.path.lexists(lock):
+        return "none"
+    host = hostname if hostname is not None else socket.gethostname()
+    alive = pid_alive or _pid_alive
+    stale = True
+    try:
+        target = os.readlink(lock)
+        owner, _, raw_pid = target.rpartition("-")
+        if owner and raw_pid.isdigit() and owner == host and alive(int(raw_pid)):
+            stale = False
+    except OSError:
+        stale = True
+    if not stale:
+        return "kept"
+    for name in _PROFILE_SINGLETONS:
+        try:
+            os.unlink(os.path.join(profile, name))
+        except FileNotFoundError:
+            pass
+    return "cleared"
 
 
 def _chromium_env(binary: str) -> dict[str, str]:
@@ -1220,6 +1270,11 @@ async def run_live(job, *, user: str, password: str, token: str, origin: str) ->
             context = None
             restored = 0
             if profile:
+                try:
+                    state = clear_stale_profile_lock(profile)
+                except OSError:
+                    state = "error"
+                print(f"coto-profile lock={state} account={account}", flush=True)
                 context = await playwright.chromium.launch_persistent_context(profile, **launched)
                 close = context.close
             else:

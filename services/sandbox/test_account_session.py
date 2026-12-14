@@ -735,5 +735,73 @@ class AccountScreenFillTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(_FORM_PASS, blob)
 
 
+@unittest.skipUnless(_deps(), "sandbox dependencies are not installed; uv run python -m unittest")
+class AccountScreenProfileLockTest(unittest.IsolatedAsyncioTestCase):
+    """#276: a stale profile lock is cleared before the account screen launches."""
+
+    async def asyncTearDown(self):
+        from account_session import _SESSIONS, close_session
+        from coto_live import _account_lock
+
+        for account_id in list(_SESSIONS):
+            await close_session(account_id)
+        lock = _account_lock("coto-1")
+        if lock.locked():
+            lock.release()
+
+    async def test_account_screen_clears_before_launch(self):
+        import io
+        from contextlib import redirect_stdout
+        from account_session import open_session
+        from coto_live import coto_profile_dir
+
+        seen = {}
+        box = _Box(_in_payload())
+        inner = FakeLaunch(box)
+
+        async def launch(profile):
+            seen["lock"] = os.path.lexists(os.path.join(profile, "SingletonLock"))
+            return await inner(profile)
+
+        out = io.StringIO()
+        with _profile_env() as tmp:
+            profile = coto_profile_dir("coto-1", os.environ)
+            os.symlink("gone-host-4242", os.path.join(profile, "SingletonLock"))
+            with redirect_stdout(out):
+                await open_session("coto-1", launch=launch)
+            text = out.getvalue()
+            self.assertFalse(seen["lock"])
+            self.assertIn("coto-profile lock=cleared account=coto-1", text)
+            self.assertNotIn("gone-host", text)
+            self.assertNotIn(tmp, text)
+
+    async def test_account_screen_failure_line_has_lock_field(self):
+        import io
+        from contextlib import redirect_stdout
+        from account_session import ScreenUnavailable, open_session
+        from coto_live import coto_profile_dir
+
+        class TargetClosedError(Exception):
+            pass
+
+        async def launch(_profile):
+            raise TargetClosedError("Target page, context or browser has been closed /data/x host-1")
+
+        out = io.StringIO()
+        with _profile_env() as tmp:
+            profile = coto_profile_dir("coto-1", os.environ)
+            os.symlink("gone-host-4242", os.path.join(profile, "SingletonLock"))
+            with redirect_stdout(out):
+                with self.assertRaises(ScreenUnavailable):
+                    await open_session("coto-1", launch=launch)
+            text = out.getvalue()
+            self.assertIn(
+                "account-session open failed account=coto-1 error=TargetClosedError lock=cleared", text
+            )
+            self.assertNotIn("gone-host", text)
+            self.assertNotIn("/data/x", text)
+            self.assertNotIn(tmp, text)
+
+
 if __name__ == "__main__":
     unittest.main()
