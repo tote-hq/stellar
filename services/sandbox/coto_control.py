@@ -12,6 +12,16 @@ _HUMAN_PHASES = frozenset({"needs_human", "needs_shopper"})
 _HANDBACK_KINDS = frozenset({"takeover", "captcha", "card", "unknown"})
 
 
+
+def _ev(job, kind: str, **fields) -> None:
+    """obs.event, guarded here too: a timeline row never changes the run (#278)."""
+    try:
+        import obs
+
+        obs.event(job, kind, **fields)
+    except Exception:
+        return
+
 def control_state(job) -> str | None:
     """``agent``, ``human``, or ``None`` when this job is not a running Coto purchase."""
     if not isinstance(job, dict):
@@ -73,6 +83,15 @@ def control_view(job) -> dict:
 
 
 def _append(job, to: str, admin) -> None:
+    challenge = job.get("challenge") if isinstance(job.get("challenge"), dict) else {}
+    stamp = admin if isinstance(admin, str) and len(admin) == 12 and all(c in "0123456789abcdef" for c in admin) else None
+    _ev(
+        job,
+        "operator_takeover" if to == "human" else "operator_handback",
+        admin=stamp,
+        phase=job.get("phase") if isinstance(job.get("phase"), str) else None,
+        pageKind=challenge.get("kind") if isinstance(challenge.get("kind"), str) else None,
+    )
     log = job.get("control_log")
     if not isinstance(log, list):
         log = []

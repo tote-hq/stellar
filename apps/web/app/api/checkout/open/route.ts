@@ -18,6 +18,7 @@ import { checkoutConfig, getConfig } from '../../../../lib/config.ts';
 import { fulfillmentFor, operatorAvailable } from '../../../../lib/checkout/mode.ts';
 import { manualAvailable, manualMember } from '../../../../lib/checkout/manual-server.ts';
 import { readSessionUser, sessionMismatchResponse } from '../../../../lib/session-match.ts';
+import { recordOrderEvent } from '../../../../lib/obs/order-events.ts';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -69,5 +70,6 @@ export async function PUT(req: Request): Promise<Response> {
   }
   rec.openSig = openSig;
   await checkoutStore().set(rec);
+  await recordOrderEvent(rec.orderId, 'open_signed', { outcome: rec.checkoutKind ?? null });
   return Response.json({ openSig });
 }

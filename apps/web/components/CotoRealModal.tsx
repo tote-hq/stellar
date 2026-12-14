@@ -13,6 +13,7 @@ import { fetchAs } from '../lib/fetch-as.ts';
 import type { Lang } from '../lib/lang.ts';
 import { useLang } from './LangProvider';
 import { useWallet } from '../lib/use-wallet.ts';
+import { captureCheckoutStep, replayHeaders } from '../lib/posthog.ts';
 
 /**
  * Real Coto checkout. The lock opens testnet escrow, then a sandbox job.
@@ -61,6 +62,11 @@ export function CotoRealModal({
   // pending: header only. open: the locked order's question. fresh: a new checkout.
   // closed: resume-only, and the order is no longer open.
   const [resume, setResume] = useState<'pending' | 'open' | 'fresh' | 'closed'>('pending');
+  const stepName = live?.stage ?? (orderId ? 'locked' : quote ? 'review' : 'cart');
+  const stepOrder = orderId ?? quote?.orderId ?? null;
+  useEffect(() => {
+    captureCheckoutStep(`coto_${stepName}`, stepOrder);
+  }, [stepName, stepOrder]);
 
   useEffect(() => {
     const missed = resumeOnly ? 'closed' : 'fresh';
@@ -143,7 +149,7 @@ export function CotoRealModal({
     try {
       const res = await fetch('/api/checkout/quote', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...replayHeaders() },
         body: JSON.stringify({
           cart,
           checkoutKind: COTO_REAL_KIND,
@@ -201,7 +207,7 @@ export function CotoRealModal({
       setOrderId(quote.orderId);
       const res = await fetchAs({ address: wallet.address, sign: wallet.accessToken }, '/api/checkout/start', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...replayHeaders() },
         body: JSON.stringify({ orderId: quote.orderId, openSig: opened.openSig }),
       });
       const body = (await res.json().catch(() => null)) as { error?: string; note?: string | null } | null;

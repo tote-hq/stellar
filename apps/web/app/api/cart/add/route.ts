@@ -10,6 +10,7 @@ import { callMcpTool } from '@/lib/mcp/bridge';
 import { withSession } from '@/lib/mcp/session';
 import { networkNotServed, requestNetwork } from '@/lib/server-network';
 import { turnStore } from '@/lib/agent/turn-store';
+import { logCartChanged } from '../../../../lib/obs/cart-log.ts';
 
 /**
  * One card click. Not a model turn: the shopper named the product and the
@@ -50,6 +51,7 @@ export async function POST(req: Request): Promise<Response> {
     const { result, snapshot } = await withSession(parsed.body.sessionId, parsed.body.snapshot, async (session) => {
       const stored = await turns.get(parsed.body.sessionId);
       const turn = stored ?? newTurnState();
+      const linesBefore = (turn.cache.cart?.lines ?? []).map((l) => ({ skuId: l.skuId, quantity: l.quantity }));
       turn.cache.cotoPay = owner ? await admitCotoRequest(owner) : false;
       const outcome = await addCardToCart({
         session,
@@ -87,7 +89,10 @@ export async function POST(req: Request): Promise<Response> {
           return { isError: reply.block.is_error === true, structured: reply.structured, message };
         },
       });
-      if (outcome.ok) await turns.set(parsed.body.sessionId, turn);
+      if (outcome.ok) {
+        await turns.set(parsed.body.sessionId, turn);
+        logCartChanged(parsed.body.sessionId, 'click', turn.cache.cart, linesBefore);
+      }
       return outcome;
     });
     if (!result.ok) return json({ ok: false, error: result.error, snapshot }, result.status);

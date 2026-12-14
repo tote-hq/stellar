@@ -190,3 +190,62 @@ describe('posthog client', { concurrency: 1 }, () => {
     }
   });
 });
+
+describe('replayHeaders (#278)', { concurrency: 1 }, () => {
+  const SESSION = '0193b2a0-7c1e-7a3b-9f00-1234567890ab';
+
+  function stand(id: unknown = SESSION): PostHogClient {
+    return {
+      init() {},
+      opt_in_capturing() {},
+      opt_out_capturing() {},
+      startSessionRecording() {},
+      identify() {},
+      reset() {},
+      capture() {},
+      get_session_id: () => id as string,
+    };
+  }
+
+  test('initOptions turns on console log recording', () => {
+    assert.equal(initOptions().enable_recording_console_log, true);
+    assert.equal(initOptions().session_recording.maskAllInputs, true);
+  });
+
+  test('replayHeaders is empty when PostHog is not running', async () => {
+    const { __resetPostHogForTests, replayHeaders } = await import('../posthog.ts');
+    __resetPostHogForTests();
+    withCookie('chg_consent=granted', () => assert.deepEqual(replayHeaders(), {}));
+  });
+
+  test('replayHeaders is empty before consent', async () => {
+    const { __resetPostHogForTests, replayHeaders } = await import('../posthog.ts');
+    __resetPostHogForTests();
+    initPostHog(stand(), 'phc_test');
+    withCookie('', () => assert.deepEqual(replayHeaders(), {}));
+  });
+
+  test('replayHeaders carries the session id after consent', async () => {
+    const { __resetPostHogForTests, replayHeaders } = await import('../posthog.ts');
+    __resetPostHogForTests();
+    withCookie('chg_consent=granted', () => {
+      applyPostHogConsent('granted', stand(), 'phc_test');
+      assert.deepEqual(replayHeaders(), { 'x-chg-replay': SESSION });
+    });
+    withCookie('chg_consent=denied', () => {
+      applyPostHogConsent('denied', undefined, 'phc_test');
+      assert.deepEqual(replayHeaders(), {});
+    });
+  });
+
+  test('replayHeaders drops an id that is not a session id', async () => {
+    const { __resetPostHogForTests, replayHeaders } = await import('../posthog.ts');
+    for (const bad of ['', 'abc', `${SESSION}\r\nx-evil: 1`, 42, null]) {
+      __resetPostHogForTests();
+      withCookie('chg_consent=granted', () => {
+        applyPostHogConsent('granted', stand(bad), 'phc_test');
+        assert.deepEqual(replayHeaders(), {});
+      });
+    }
+  });
+});

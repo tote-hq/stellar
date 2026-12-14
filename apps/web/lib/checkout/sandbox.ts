@@ -68,6 +68,8 @@ export interface JobChallenge {
 
 export interface SandboxJob {
   job_id: string;
+  /** #278: the job's bounded, sequenced event list. */
+  events?: unknown[];
   status: 'queued' | 'running' | 'done' | 'failed';
   phase: SandboxPhase;
   /** Present when status is done or failed. */
@@ -160,6 +162,11 @@ const JOB_BASE_TTL_SECONDS = 60 * 60 * 24;
 
 function bearer(env: NodeJS.ProcessEnv) {
   return { 'content-type': 'application/json', authorization: `Bearer ${env.SANDBOX_TOKEN ?? ''}` };
+}
+
+/** x-chg-trace carries the order id to the sandbox (#278). A non-order id is not sent. */
+export function traceHeader(trace: string | null | undefined): Record<string, string> {
+  return typeof trace === 'string' && /^[0-9a-f]{64}$/.test(trace) ? { 'x-chg-trace': trace } : {};
 }
 
 function remote(env: NodeJS.ProcessEnv) {
@@ -267,7 +274,7 @@ export async function startJob(
   const { base, headers } = remote(env);
   const res = await fetch(`${base}/jobs`, {
     method: 'POST',
-    headers,
+    headers: { ...headers, ...traceHeader(orderId) },
     body: JSON.stringify({ order_id: orderId, items, shopper, ...(card ? { card } : {}) }),
   });
   if (!res.ok) throw new Error(`sandbox answered ${res.status}`);
@@ -388,7 +395,7 @@ export async function startCotoRealJob(
   }
   const res = await fetch(`${base}/jobs`, {
     method: 'POST',
-    headers,
+    headers: { ...headers, ...traceHeader(orderId) },
     body: JSON.stringify(cotoRealJobBody(orderId, items, {
       ...input,
       operatorWaitMs: input.operatorWaitMs ?? minutes * 60_000,
@@ -426,7 +433,7 @@ export async function startDiaOperatorJob(
   const { base, headers } = remote(env);
   const res = await fetch(`${base}/jobs`, {
     method: 'POST',
-    headers,
+    headers: { ...headers, ...traceHeader(orderId) },
     body: JSON.stringify({
       mode: 'dia_operator',
       order_id: orderId,
@@ -512,7 +519,11 @@ function mockJob(jobId: string): SandboxJob {
   };
 }
 
-export async function readJob(jobId: string, env: NodeJS.ProcessEnv = process.env): Promise<SandboxJob> {
+export async function readJob(
+  jobId: string,
+  env: NodeJS.ProcessEnv = process.env,
+  trace?: string | null,
+): Promise<SandboxJob> {
   if (jobId.startsWith('mock-')) return mockJob(jobId);
   const target = await jobTarget(jobId, env);
   if (!target) {
@@ -522,7 +533,10 @@ export async function readJob(jobId: string, env: NodeJS.ProcessEnv = process.en
     throw new Error('checkout is off: no SANDBOX_URL');
   }
   const { base, headers } = target;
-  const res = await fetch(`${base}/jobs/${encodeURIComponent(jobId)}`, { headers, cache: 'no-store' });
+  const res = await fetch(`${base}/jobs/${encodeURIComponent(jobId)}`, {
+    headers: { ...headers, ...traceHeader(trace) },
+    cache: 'no-store',
+  });
   // The worker keeps jobs in memory. A 404 means it restarted and this job
   // never pressed Pay: that is a failure, and the escrow refunds. A job that
   // already pressed Pay is not a 404; the worker answers payment unknown.

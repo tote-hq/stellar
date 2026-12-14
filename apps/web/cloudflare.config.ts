@@ -7,6 +7,9 @@ const publicNames = [
   "NEXT_PUBLIC_META_PIXEL_ID",
   "NEXT_PUBLIC_CLARITY_PROJECT_ID",
   "NEXT_PUBLIC_POSTHOG_KEY",
+  // Not public: the admin timeline builds the replay link from it (#278). A
+  // project id is not a secret; it rides the same "only when present" rule.
+  "POSTHOG_PROJECT_ID",
 ] as const;
 
 // Present only for the machine that builds. Absent keys stay on the dashboard

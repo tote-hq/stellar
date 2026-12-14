@@ -60,6 +60,8 @@ export interface PostHogInitOptions {
   disable_session_recording: true;
   persistence: 'localStorage+cookie';
   disable_surveys: true;
+  /** Console lines go into the replay (#278). No client log carries a personal value. */
+  enable_recording_console_log: true;
   session_recording: {
     maskAllInputs: true;
     maskTextSelector: string;
@@ -113,6 +115,8 @@ export interface PostHogClient {
   identify: (id: string) => void;
   reset: () => void;
   capture: (event: string, properties?: Record<string, CaptureValue>) => void;
+  /** The replay's session id. Optional so an older stand-in still types. */
+  get_session_id?: () => string | undefined;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -121,6 +125,8 @@ let active: PostHogClient | null = null;
 let loading = false;
 let pending: 'in' | 'out' | null = null;
 let pendingId: string | null = null;
+/** True after an opt-in on the running client, false after an opt-out. */
+let optedIn = false;
 const readyListeners = new Set<() => void>();
 
 export function initOptions(): PostHogInitOptions {
@@ -135,6 +141,7 @@ export function initOptions(): PostHogInitOptions {
     disable_session_recording: true,
     persistence: 'localStorage+cookie',
     disable_surveys: true,
+    enable_recording_console_log: true,
     // `.ph-mask`, not `*`. A star matches body, and this recorder never
     // applies maskTextFn, so a child class cannot unmask. Omitting the
     // selector would fall through to the project setting, which may still
@@ -205,6 +212,7 @@ export function applyPostHogConsent(
   const running = clientRunning(injected);
   if (running) {
     running.opt_out_capturing();
+    optedIn = false;
     return;
   }
   if (!injected && loading) pending = 'out';
@@ -244,6 +252,7 @@ export function grantPostHog(): void {
   }
   active.opt_in_capturing();
   active.startSessionRecording();
+  optedIn = true;
 }
 
 export function denyPostHog(): void {
@@ -253,6 +262,7 @@ export function denyPostHog(): void {
     return;
   }
   active.opt_out_capturing();
+  optedIn = false;
 }
 
 export function identifyWallet(analyticsId: unknown, injected?: PostHogClient, key: string = currentKey()): void {
@@ -279,4 +289,36 @@ export function resetPostHog(): void {
 export function capturePostHog(event: string, props?: Record<string, CaptureValue>): void {
   if (!currentKey() || !active) return;
   active.capture(event, props);
+}
+
+/**
+ * `x-chg-replay` for a checkout request, so the server can link this
+ * replay to the order (#278). Empty before consent, when PostHog is not
+ * running, and for anything that is not a session id.
+ */
+export function replayHeaders(): Record<string, string> {
+  try {
+    if (!active || !optedIn || browserConsent() === 'denied') return {};
+    const id = active.get_session_id?.();
+    return typeof id === 'string' && UUID.test(id) ? { 'x-chg-replay': id } : {};
+  } catch {
+    return {};
+  }
+}
+
+/** One funnel step, keyed by the order. No amount, no address, no name. */
+export function captureCheckoutStep(step: string, orderId?: string | null): void {
+  const props: Record<string, CaptureValue> = { step };
+  if (typeof orderId === 'string' && /^[0-9a-f]{64}$/.test(orderId)) props.orderId = orderId;
+  capturePostHog('checkout_step', props);
+}
+
+/** Tests only: forget the running client and every pending choice. */
+export function __resetPostHogForTests(): void {
+  active = null;
+  loading = false;
+  pending = null;
+  pendingId = null;
+  optedIn = false;
+  readyListeners.clear();
 }

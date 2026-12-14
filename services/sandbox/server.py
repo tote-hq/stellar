@@ -202,8 +202,11 @@ def view(job: dict) -> dict:
     from coto_control import control_state
     from coto_real import public_job
 
+    from obs import public_events
+
     shown = public_job(job)
     shown["control"] = control_state(job)
+    shown["events"] = public_events(job)
     return shown
 
 
@@ -339,7 +342,21 @@ async def health() -> dict:
 
 
 @app.post("/jobs", dependencies=[Depends(auth)])
-async def create(body: JobIn) -> dict:
+async def create(body: JobIn, x_chg_trace: str | None = Header(default=None)) -> dict:
+    from obs import clean_trace
+
+    trace = clean_trace(x_chg_trace)
+    created = await _create(body)
+    job = jobs.get(created.get("job_id")) if isinstance(created, dict) else None
+    if trace and isinstance(job, dict) and job.get("mode") != "manual" and not job.get("trace"):
+        job["trace"] = trace
+        from obs import log
+
+        log(job, "job_created", phase=str(job.get("phase") or ""))
+    return created
+
+
+async def _create(body: JobIn) -> dict:
     if body.mode == 'dia_operator':
         # Before the Coto branch so that branch's source check still ends at shopper.
         home = body.fulfillment != 'pickup'

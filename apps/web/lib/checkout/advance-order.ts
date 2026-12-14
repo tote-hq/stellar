@@ -26,9 +26,12 @@ import { manualStatus, recordManualEvent, resolveManualFee, sandboxRequest } fro
 import { validManualEvent } from './manual-policy.ts';
 import { recoverOpenAttempt } from './open-recovery.ts';
 import { finishFromRecord, logOperatorRelease, pause, queuePosition, readAccount, releaseAllowed, sweepStale } from './operator-pool.ts';
-import { checkoutAlert, operatorUnknownAlert, resolverLogLine } from './resolver-alert.ts';
+import { checkoutAlert, operatorUnknownAlert, resolverFailureCode, resolverLogLine } from './resolver-alert.ts';
 import { readJob } from './sandbox.ts';
 import { checkoutStore, type CheckoutRecord } from './store.ts';
+import { ingestJobEvents, recordOrderEvent } from '../obs/order-events.ts';
+import { noteClosed, noteJobEnd } from '../obs/lifecycle.ts';
+import { sendAlert } from '../obs/telegram.ts';
 import type { StatusResponse } from './types.ts';
 
 /** One close in flight per order per instance; the chain refuses a second anyway. */
@@ -115,12 +118,16 @@ async function releaseRecorded(
   const daily = rec.retailer === 'dia' ? caps.caps.dia.daily_centavos : caps.caps.coto.daily_centavos;
   await applyOperatorRelease(accountId, rec.orderId, finish.outcome, finish.charged, { dailyCentavos: daily });
   if (kind) logOperatorRelease(kind, accountId, rec.orderId);
+  await recordOrderEvent(rec.orderId, 'account_released', { account: accountId, outcome: finish.outcome });
 }
 
 /** Log an alert once per order, the first poll that sees it. No PII: lib/checkout/resolver-alert.ts. */
-function noteAlert(rec: CheckoutRecord): void {
+async function noteAlert(rec: CheckoutRecord): Promise<void> {
   const alert = checkoutAlert(rec, Date.now());
-  if (!alert || rec.alertLogged === alert) return;
+  if (!alert) return;
+  // Telegram dedupes on its own key, so a record written by another isolate does not send twice.
+  await sendAlert(rec.orderId, alert);
+  if (rec.alertLogged === alert) return;
   rec.alertLogged = alert;
   console.error('[checkout/status]', JSON.stringify(resolverLogLine('checkout_alert', rec.orderId, alert, rec.closeFailures)));
 }
@@ -185,7 +192,9 @@ export async function advanceOrder(rec: CheckoutRecord): Promise<Response> {
     }
   } else {
     try {
-      const job = await readJob(rec.jobId);
+      const job = await readJob(rec.jobId, process.env, rec.orderId);
+      await ingestJobEvents(rec.orderId, job.events);
+      if (job.status === 'done' || job.status === 'failed') await noteJobEnd(rec, job);
       rec.phase = job.phase;
       const chargedNow = job.result?.charged_total_centavos;
       if (typeof chargedNow === 'number' && Number.isSafeInteger(chargedNow) && chargedNow >= 0) {
@@ -230,6 +239,7 @@ export async function advanceOrder(rec: CheckoutRecord): Promise<Response> {
           if (unknown) {
             rec.unknownAlerted = true;
             console.error('[checkout/status]', JSON.stringify(resolverLogLine('checkout_alert', rec.orderId, unknown)));
+            await sendAlert(rec.orderId, unknown);
           }
         } else if (rec.operatorAccountId && releaseAllowed({ jobTerminal: terminal, jobKnown: !lost }) && decision !== 'wait') {
           const payment = job.result?.payment;
@@ -278,6 +288,7 @@ export async function advanceOrder(rec: CheckoutRecord): Promise<Response> {
           if (unknown) {
             rec.unknownAlerted = true;
             console.error('[checkout/status]', JSON.stringify(resolverLogLine('checkout_alert', rec.orderId, unknown)));
+            await sendAlert(rec.orderId, unknown);
           }
         } else if ((job.status === 'done' && rec.payment === 'placed') || demoComplete) {
           finished = 'settle';
@@ -346,7 +357,7 @@ export async function advanceOrder(rec: CheckoutRecord): Promise<Response> {
   }
 
   if (!finished || closing.has(orderId)) {
-    noteAlert(rec);
+    await noteAlert(rec);
     await store.set(rec);
     return reply(rec, 'shopping', note, prompt, leak, diaExtra);
   }
@@ -387,6 +398,7 @@ export async function advanceOrder(rec: CheckoutRecord): Promise<Response> {
     } else {
       rec.outcome = order.status === 'settled' ? 'settled' : 'refunded';
     }
+    await noteClosed(rec);
     await store.set(rec);
     const finish = operatorFinish ?? finishFromRecord(rec);
     if (finish) await releaseRecorded(rec, finish, operatorFinish ? null : 'from_record');
@@ -402,6 +414,7 @@ export async function advanceOrder(rec: CheckoutRecord): Promise<Response> {
     // not a close failure, and the account still has to leave this order.
     if (closed && closed.status !== 'open') {
       rec.outcome = closed.status === 'settled' ? 'settled' : 'refunded';
+      await noteClosed(rec);
       await store.set(rec);
       const finish = operatorFinish ?? finishFromRecord(rec);
       if (finish) await releaseRecorded(rec, finish, 'order_closed');
@@ -409,7 +422,12 @@ export async function advanceOrder(rec: CheckoutRecord): Promise<Response> {
     }
     rec.closeFailures = (rec.closeFailures ?? 0) + 1;
     logResolverCloseFailed(orderId, err, rec.closeFailures);
-    noteAlert(rec);
+    await recordOrderEvent(orderId, 'close_attempt', {
+      outcome: finished,
+      reason: resolverFailureCode(err),
+      count: rec.closeFailures,
+    });
+    await noteAlert(rec);
     await store.set(rec);
     return reply(rec, 'shopping');
   } finally {
