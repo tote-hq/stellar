@@ -119,6 +119,15 @@ describe('coto-real quote gates', () => {
     assert.equal(text.includes(NUMBER), false);
   }
 
+  it('quote with caps at 0 returns 400 with the BLOCKED copy (#212)', async () => {
+    const res = await post({ postalCode: POSTAL, fulfillment: 'pickup', city: 'CABA' }, snapshotTurn(), {
+      checkout: { coto: { mode: 'operator' }, caps: { coto: { per_order_centavos: 0, daily_centavos: 0 } } },
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.equal(body.error, 'Ese súper no se puede pagar desde acá.');
+  });
+
   it('a coto_real_v1 quote locks for two hours', async () => {
     const res = await post({ postalCode: POSTAL, city: 'CABA', fulfillment: 'pickup' }, snapshotTurn());
     assert.equal(res.status, 200);

@@ -227,7 +227,8 @@ describe('coto real start', () => {
       }));
       assert.equal(res.status, 500);
       assert.equal(res.headers.get('content-type')?.includes('application/json'), true);
-      const body = await res.json() as { error?: string };
+      const body = await res.json() as { error?: string; code?: string };
+      assert.equal(body.code, 'start_failed');
       assert.deepEqual(logs, [['[checkout/start]', 'PostgresError', 'malformed array literal: "coto-1"']]);
       const shopper = JSON.stringify(body);
       assert.equal(shopper.includes(SENTINEL), false);
@@ -241,6 +242,127 @@ describe('coto real start', () => {
       __setCotoRealStartForTests(null);
       __setConfigForTests(null);
       __setCotoAdmitForTests({ flags: null });
+    }
+  });
+
+  it('operator start with caps at 0 refunds with a JSON body (#212)', async () => {
+    const { startCotoRealCheckout, __setCotoRealStartForTests } = await import('../checkout/coto-real-start.ts');
+    const { __resetOperatorPoolForTests } = await import('../checkout/operator-pool.ts');
+    const { __setConfigForTests } = await import('../config.ts');
+    const orderId = 'e1'.repeat(32);
+    const refunds: string[] = [];
+    const started: string[] = [];
+    __resetOperatorPoolForTests();
+    __setConfigForTests({
+      checkout: { coto: { mode: 'operator' }, caps: { coto: { per_order_centavos: 0, daily_centavos: 0 } } },
+    });
+    __setCotoRealStartForTests({
+      readOrder: async () => openOrder(),
+      catalog: async () => null,
+      refund: async (id) => {
+        refunds.push(id);
+        return 'ff'.repeat(32);
+      },
+      starter: async (id) => {
+        started.push(id);
+        return 'job-should-not-start';
+      },
+    });
+    try {
+      const rec = recordFor(orderId);
+      const res = await startCotoRealCheckout(rec, 'sig');
+      assert.equal(res.headers.get('content-type')?.includes('application/json'), true);
+      const body = await res.json() as { stage?: string };
+      assert.equal(body.stage, 'refunded');
+      assert.deepEqual(refunds, [orderId]);
+      assert.deepEqual(started, []);
+      const stored = await checkoutStore().get(orderId);
+      assert.equal(stored?.outcome, 'refunded');
+    } finally {
+      await clearOperatorFixtures();
+    }
+  });
+
+  it('a throw in the operator gate returns JSON and a refund stage, never an empty 500 (#212)', async () => {
+    const { startCotoRealCheckout, __setCotoRealStartForTests } = await import('../checkout/coto-real-start.ts');
+    const { __setConfigForTests } = await import('../config.ts');
+    const orderId = 'e2'.repeat(32);
+    const refunds: string[] = [];
+    const logs: string[] = [];
+    const previous = console.error;
+    console.error = (...args: unknown[]) => {
+      logs.push(args.map((part) => String(part)).join(' '));
+    };
+    __setConfigForTests({
+      checkout: {
+        coto: { mode: 'operator' },
+        caps: { coto: { per_order_centavos: 100_000_000, daily_centavos: 100_000_000 } },
+      },
+    });
+    const thrown = new Error('pool row ' + SENTINEL);
+    thrown.name = 'PoolFailed';
+    __setCotoRealStartForTests({
+      readOrder: async () => openOrder(),
+      catalog: async () => null,
+      acquire: async () => {
+        throw thrown;
+      },
+      refund: async (id) => {
+        refunds.push(id);
+        return 'ff'.repeat(32);
+      },
+    });
+    try {
+      const rec = recordFor(orderId);
+      const res = await startCotoRealCheckout(rec, 'sig');
+      assert.equal(res.status, 200);
+      const body = await res.json() as { stage?: string };
+      assert.equal(body.stage, 'refunded');
+      assert.deepEqual(refunds, [orderId]);
+      assert.equal(logs.some((line) => line.includes('PoolFailed')), true);
+      assert.equal(logs.join('\n').includes(SENTINEL), false);
+    } finally {
+      console.error = previous;
+      await clearOperatorFixtures();
+    }
+  });
+
+  it('a refund that throws after a gate throw leaves jobId none and a JSON shopping body (#212)', async () => {
+    const { startCotoRealCheckout, __setCotoRealStartForTests } = await import('../checkout/coto-real-start.ts');
+    const { __setConfigForTests } = await import('../config.ts');
+    const orderId = 'e3'.repeat(32);
+    const previous = console.error;
+    console.error = () => {};
+    __setConfigForTests({
+      checkout: {
+        coto: { mode: 'operator' },
+        caps: { coto: { per_order_centavos: 100_000_000, daily_centavos: 100_000_000 } },
+      },
+    });
+    __setCotoRealStartForTests({
+      readOrder: async () => openOrder(),
+      catalog: async () => null,
+      acquire: async () => {
+        throw new Error('pool down');
+      },
+      refund: async () => {
+        throw new Error('rpc down');
+      },
+    });
+    try {
+      const rec = recordFor(orderId);
+      const res = await startCotoRealCheckout(rec, 'sig');
+      assert.equal(res.status, 200);
+      const body = await res.json() as { stage?: string; error?: string };
+      assert.equal(body.stage, 'shopping');
+      assert.equal(body.error, 'No pudimos arrancar la compra.');
+      const stored = await checkoutStore().get(orderId);
+      assert.equal(stored?.jobId, 'none');
+      assert.equal(stored?.error, 'No pudimos arrancar la compra.');
+      assert.equal(stored?.outcome, undefined);
+    } finally {
+      console.error = previous;
+      await clearOperatorFixtures();
     }
   });
 

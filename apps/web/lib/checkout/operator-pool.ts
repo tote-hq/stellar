@@ -186,13 +186,19 @@ function remaining(row: PoolAccount, dailyCentavos: number, now: number): number
   return left > 0 ? left : 0;
 }
 
+/** A cap that is missing, NaN or negative is 0, so it refuses every order (#212). */
+export function capCentavos(raw: unknown): number {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+}
+
 export function orderFitsCaps(
   chain: OperatorChain,
   orderCentavos: number,
-  caps: { perOrder: number; daily: number },
+  rawCaps: { perOrder: number; daily: number },
   now = Date.now(),
 ): boolean {
   if (!Number.isSafeInteger(orderCentavos) || orderCentavos < 0) return false;
+  const caps = { perOrder: capCentavos(rawCaps?.perOrder), daily: capCentavos(rawCaps?.daily) };
   if (orderCentavos > caps.perOrder) return false;
   if (!poolEngaged()) return orderCentavos <= caps.daily;
   const day = spendDay(now);

@@ -357,6 +357,7 @@ export function CotoRealModal({
           style={{ minHeight: 44 }}
           disabled={
             busy ||
+            orderId !== null ||
             !quote?.orderId ||
             !city.trim() ||
             (fulfillment === 'home' &&

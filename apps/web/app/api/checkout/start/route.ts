@@ -70,7 +70,7 @@ export async function POST(req: Request): Promise<Response> {
       console.error('[checkout/start]', 'start failed');
     }
     return Response.json(
-      { error: 'No pudimos arrancar la compra.' },
+      { error: 'No pudimos arrancar la compra.', code: 'start_failed' },
       { status: 500, headers: { 'cache-control': 'no-store' } },
     );
   }

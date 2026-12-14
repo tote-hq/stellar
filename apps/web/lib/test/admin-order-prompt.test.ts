@@ -378,6 +378,67 @@ describe('admin question on the shopper order', () => {
     assert.equal(logs.join('\n').includes('tres'), false);
   });
 
+  it('round trip: shopper start, operator question, shopper answer, status the shopper can read (#212)', async () => {
+    const question = {
+      id: 'q-212',
+      kind: 'question',
+      audience: 'shopper',
+      expires_at: Date.now() + 60_000,
+      label: '¿En qué sucursal retirás?',
+      field_ref: 'pickup_branch',
+      options: [{ label: 'Caballito', value: 'caballito' }],
+    };
+    jobs.set(JOB_A, {
+      ...running(JOB_A, 'needs_shopper', { label: '¿En qué sucursal retirás?', fieldRef: 'pickup_branch' }),
+      challenge: question,
+    } as SandboxJob);
+    const asked = await poll(ORDER_A);
+    assert.equal(asked.status, 200);
+    const askedBody = await asked.json();
+    assert.equal(askedBody.stage, 'shopping');
+    assert.equal(askedBody.challenge.kind, 'question');
+    assert.equal(askedBody.challenge.audience, 'shopper');
+    assert.equal(askedBody.challenge.label, '¿En qué sucursal retirás?');
+    assert.equal(JSON.stringify(askedBody).includes('field_ref'), false);
+    assert.equal(JSON.stringify(askedBody).includes('pickup_branch'), false);
+
+    if (!prompts.some((row) => row.orderId === ORDER_A && row.status === 'pending')) {
+      await seed(ORDER_A, '¿En qué sucursal retirás?', 'agent', 'pickup_branch');
+    }
+    const sent = await shopperAnswer(ORDER_A, 'caballito');
+    assert.equal(sent.status, 200);
+    assert.deepEqual(answerRefs, ['pickup_branch']);
+    assert.equal(fetched.filter((url) => url.includes(`/jobs/${JOB_A}/answer`)).length, 1);
+
+    jobs.set(JOB_A, running(JOB_A, 'payment'));
+    const after = await poll(ORDER_A);
+    assert.equal(after.status, 200);
+    const afterBody = await after.json();
+    assert.equal(afterBody.stage, 'shopping');
+    assert.equal(afterBody.prompt, undefined);
+    assert.equal(afterBody.challenge, undefined);
+    assert.equal(logs.join('\n').includes('caballito'), false);
+  });
+
+  it('an operator OTP challenge never reaches the shopper during the round trip (#212)', async () => {
+    jobs.set(JOB_A, {
+      ...running(JOB_A, 'needs_human'),
+      challenge: {
+        id: 'otp-212',
+        kind: 'otp',
+        audience: 'operator',
+        expires_at: Date.now() + 60_000,
+        label: 'Ingresá el código que te envió el banco.',
+        field_ref: 'otp-field',
+      },
+    } as SandboxJob);
+    const res = await poll(ORDER_A);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.challenge, undefined);
+    assert.equal(JSON.stringify(body).includes('otp-field'), false);
+  });
+
   it('refuses a second operator question while one is pending', async () => {
     const first = await adminAsk(ORDER_A, ADMIN_LABEL);
     assert.equal(first.status, 200);
