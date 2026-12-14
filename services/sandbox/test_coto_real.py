@@ -1693,18 +1693,13 @@ class LiveLoginWaitTest(unittest.TestCase):
 
 
 class OperatorCotoCredentialsTest(unittest.TestCase):
-    """T1: every Coto account reads OPERATOR_COTO_<N>_*; coto-1 keeps a legacy fallback."""
+    """Every Coto account reads OPERATOR_COTO_<N>_* only; COTO_OPS_* is ignored (#275)."""
 
     USER = "USER-VALUE-SENTINEL"
     PASSWORD = "PASSWORD-VALUE-SENTINEL"
     LEGACY_USER = "LEGACY-USER-SENTINEL"
     LEGACY_PASSWORD = "LEGACY-PASSWORD-SENTINEL"
     _seen = []
-
-    def setUp(self):
-        import coto_real
-
-        coto_real._legacy_noted = False
 
     def _run(self, fn):
         import io
@@ -1730,14 +1725,12 @@ class OperatorCotoCredentialsTest(unittest.TestCase):
         self.assertEqual(out, ("coto-1", self.USER, self.PASSWORD))
         self.assertNotIn("source=legacy", text)
 
-    def test_coto_1_falls_back_to_legacy_pair_when_new_pair_incomplete(self):
+    def test_coto_1_ignores_legacy_pair(self):
         from coto_real import credentials_for
 
-        env = self._legacy()
-        out, text = self._run(lambda: (credentials_for("coto-1", env), credentials_for("coto-1", env)))
-        self.assertEqual(out[0], ("coto-1", self.LEGACY_USER, self.LEGACY_PASSWORD))
-        self.assertEqual(out[1], ("coto-1", self.LEGACY_USER, self.LEGACY_PASSWORD))
-        self.assertEqual(text.count("coto-creds source=legacy account=coto-1"), 1)
+        out, text = self._run(lambda: credentials_for("coto-1", self._legacy()))
+        self.assertEqual(out, ("coto-1", "", ""))
+        self.assertEqual(text, "")
 
     def test_new_pair_wins_over_legacy(self):
         from coto_real import credentials_for
@@ -1747,12 +1740,12 @@ class OperatorCotoCredentialsTest(unittest.TestCase):
         self.assertEqual(out, ("coto-1", self.USER, self.PASSWORD))
         self.assertNotIn("coto-creds", text)
 
-    def test_pairs_are_never_mixed(self):
+    def test_incomplete_new_pair_is_not_completed_from_legacy(self):
         from coto_real import credentials_for
 
         env = {**self._legacy(), "OPERATOR_COTO_1_USER": self.USER, "OPERATOR_COTO_1_PASSWORD": ""}
         out, _text = self._run(lambda: credentials_for("coto-1", env))
-        self.assertEqual(out, ("coto-1", self.LEGACY_USER, self.LEGACY_PASSWORD))
+        self.assertEqual(out, ("coto-1", self.USER, ""))
 
     def test_reported_ids_list_coto_1_once(self):
         from coto_real import reported_account_ids
@@ -1766,7 +1759,7 @@ class OperatorCotoCredentialsTest(unittest.TestCase):
         out, _text = self._run(lambda: reported_account_ids(env))
         self.assertEqual(out, ["coto-1", "coto-2"])
         legacy_only, _ = self._run(lambda: reported_account_ids(self._legacy()))
-        self.assertEqual(legacy_only, ["coto-1"])
+        self.assertEqual(legacy_only, [])
         mixed = {"OPERATOR_COTO_1_USER": self.USER, "COTO_OPS_PASSWORD": self.LEGACY_PASSWORD}
         none, _ = self._run(lambda: reported_account_ids(mixed))
         self.assertEqual(none, [])
@@ -1795,19 +1788,27 @@ class OperatorCotoCredentialsTest(unittest.TestCase):
         # Reruns tests 1-6 and checks everything they printed.
         for name in (
             "test_coto_1_reads_operator_coto_1_pair",
-            "test_coto_1_falls_back_to_legacy_pair_when_new_pair_incomplete",
+            "test_coto_1_ignores_legacy_pair",
             "test_new_pair_wins_over_legacy",
-            "test_pairs_are_never_mixed",
+            "test_incomplete_new_pair_is_not_completed_from_legacy",
             "test_reported_ids_list_coto_1_once",
             "test_gate_names_the_new_variable",
         ):
-            self.setUp()
             getattr(self, name)()
         blob = "".join(OperatorCotoCredentialsTest._seen)
-        self.assertIn("coto-creds source=legacy", blob)
         for value in (self.USER, self.PASSWORD, self.LEGACY_USER, self.LEGACY_PASSWORD, "u2-sentinel", "p2-sentinel"):
             self.assertNotIn(value, blob)
 
+
+    def test_no_coto_ops_outside_tests(self):
+        from pathlib import Path
+
+        here = Path(__file__).resolve().parent
+        files = [p for p in here.glob("*.py") if not p.name.startswith("test_")]
+        files += [p for p in (here / ".env.example", here.parents[1] / ".env.example") if p.exists()]
+        self.assertTrue(files)
+        for path in files:
+            self.assertNotIn("COTO_OPS", path.read_text(encoding="utf-8"), path.name)
 
 if __name__ == "__main__":
     unittest.main()
