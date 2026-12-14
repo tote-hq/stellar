@@ -6,7 +6,12 @@
 import { adminSessionSecret } from './secret.ts';
 
 export const ADMIN_COOKIE = 'chg_admin';
-export const ADMIN_TTL_MS = 12 * 60 * 60 * 1000;
+/**
+ * 30 days, so the operator is not asked for the password every day. The
+ * admin_session row expires with it, and guard.ts requires that row, so a
+ * logout or a deleted row still ends a session at once.
+ */
+export const ADMIN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 const enc = new TextEncoder();
 
