@@ -198,3 +198,13 @@ class StopReasonTest(unittest.TestCase):
             ["phase=delivery code=needs_human reason=coto_logged_out"],
         )
         self.assertEqual(seen["challenge"]["reason"], "coto_logged_out")
+
+
+class PageTimeoutStopTest(unittest.TestCase):
+    # tote-hq/changuito-tasks#272
+    def test_page_timeout_is_a_named_stop(self):
+        driver = Scripted({"shop": {"needs_human": True, "reason": "page_timeout"}})
+        logs = []
+        seen, _out = _run(driver, logs)
+        self.assertEqual(_open_lines(logs), ["phase=shop code=needs_human reason=page_timeout"])
+        self.assertEqual(seen["challenge"]["reason"], "page_timeout")

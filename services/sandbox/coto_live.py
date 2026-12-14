@@ -28,7 +28,7 @@ from coto_api import (
     selected_option,
 )
 from coto_cookies import restore_session_cookies, save_session_cookies
-from coto_caja import advance_to_cvv, caja_slot_ready
+from coto_caja import advance_to_cvv, caja_slot_ready, page_call, page_timeout
 from coto_fields import PICKUP_LABEL
 from coto_overlays import _normalize, clear_overlays
 from coto_real import run_coto_real
@@ -795,7 +795,9 @@ class LiveCotoDriver:
             target = _product_target(item)
             if target is None:
                 return _sku_rejected(line)
-            await self.page.goto(target, wait_until="domcontentloaded")
+            if not await page_call(self.page.goto(target, wait_until="domcontentloaded")):
+                self._pending_line = line
+                return page_timeout()
             # The location popover covers Agregar as it covers the delivery cards.
             await self._clear_delivery_overlays({})
             if _is_name_search(target):
@@ -812,7 +814,9 @@ class LiveCotoDriver:
                 # A catalog URL can land on the home page. Look the name up once.
                 fallback = search_url(line)
                 if fallback:
-                    await self.page.goto(fallback, wait_until="domcontentloaded")
+                    if not await page_call(self.page.goto(fallback, wait_until="domcontentloaded")):
+                        self._pending_line = line
+                        return page_timeout()
                     await self._clear_delivery_overlays({})
                     if await open_result(self.page, line):
                         add = await self._detail_add(line)
@@ -822,7 +826,10 @@ class LiveCotoDriver:
                 # Never a page-wide Agregar: on the home page that is a carousel card.
                 self._pending_line = line
                 return {"needs_human": True, "reason": "product_page_missing"}
-            await add.click()
+            if not await page_call(add.click()):
+                # The add may or may not have landed: a person checks the cart.
+                self._pending_line = line
+                return page_timeout()
             confirmed = await line_added(self.page, line)
             if confirmed is None:
                 return {"needs_human": True, "reason": "cart_api_unavailable"}
@@ -874,12 +881,20 @@ class LiveCotoDriver:
         """Select the saved card and the store checkbox. This does not press Pay."""
         if await self._cvv_visible():
             return {"needs_human": True}
-        saved = self.page.get_by_role("radio", name=re.compile(r"tarjeta|visa|master|d[eé]bito|cr[eé]dito", re.I))
-        if await saved.count() == 0:
-            saved = self.page.get_by_role("option", name=re.compile(r"tarjeta|visa|master|d[eé]bito|cr[eé]dito", re.I))
-        if await saved.count() == 0:
+        card = re.compile(r"tarjeta|visa|master|d[eé]bito|cr[eé]dito", re.I)
+        try:
+            saved = self.page.get_by_role("radio", name=card)
+            if await saved.count() == 0:
+                saved = self.page.get_by_role("option", name=card)
+            found = await saved.count()
+        except AssertionError:
+            raise
+        except Exception:
+            return page_timeout()
+        if found == 0:
             return {"needs_human": True}
-        await saved.first.click()
+        if not await page_call(saved.first.click()):
+            return page_timeout()
         if await self._cvv_visible():
             return {"needs_human": True}
         try:

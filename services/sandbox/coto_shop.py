@@ -11,6 +11,7 @@ import unicodedata
 from urllib.parse import urljoin
 
 from coto_api import api_get, parse_cart
+from coto_caja import page_call, page_timeout
 from coto_overlays import _normalize, clear_overlays
 
 _ORIGIN = "https://www.coto.com.ar/"
@@ -156,7 +157,8 @@ async def empty_cart(page, *, max_rounds=None) -> dict:
     if count == 0:
         return {"ok": True}
     rounds = count + 2 if max_rounds is None else max_rounds
-    await page.goto(_CART_PAGE, wait_until="domcontentloaded")
+    if not await page_call(page.goto(_CART_PAGE, wait_until="domcontentloaded")):
+        return page_timeout()
     # The location popover opens on /carrito too and takes the delete clicks.
     if callable(getattr(page, "get_by_role", None)):
         try:
@@ -174,14 +176,15 @@ async def empty_cart(page, *, max_rounds=None) -> dict:
         )
         if delete is None:
             break
-        await delete.click()
+        if not await page_call(delete.click()):
+            return page_timeout()
         dialog = await _first_visible(page.locator("ngb-modal-window[role=dialog]"))
         if dialog is not None:
             confirm = await _first_visible(
                 dialog.get_by_role("button", name=_CONFIRM_DELETE)
             )
-            if confirm is not None:
-                await confirm.click()
+            if confirm is not None and not await page_call(confirm.click()):
+                return page_timeout()
         await page.wait_for_timeout(_AFTER_DELETE_MS)
     again = await api_get(page, "cart")
     if again is None:

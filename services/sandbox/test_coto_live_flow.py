@@ -590,6 +590,90 @@ class PreparePaymentTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await driver.classify(), "card")
         self.assertEqual(page.clicks, [])
 
+class _ShopGotoTimesOut(ShopPage):
+    async def goto(self, url, wait_until=None):
+        self.trace.append(("goto", url))
+        raise Exception("Timeout 30000ms exceeded.")
+
+
+class _AddTimesOut(_Button):
+    async def click(self):
+        self.page.trace.append(("click", self.names[0]))
+        raise Exception("Timeout 30000ms exceeded.")
+
+
+class _MainAddTimesOut(_MainAdd):
+    def get_by_role(self, role, name=None):
+        return _AddTimesOut(self.page, ["Agregar"])
+
+
+class _DetailAddTimesOut(_Detail):
+    def locator(self, selector):
+        if selector == "article product-add-show-remove":
+            return _MainAddTimesOut(self.page)
+        return super().locator(selector)
+
+
+class _ShopAddTimesOut(ShopPage):
+    def locator(self, selector):
+        if selector == "app-product-detail":
+            return _DetailAddTimesOut(self)
+        return super().locator(selector)
+
+
+class _Card:
+    def __init__(self, page):
+        self.page = page
+        self.first = self
+
+    async def count(self):
+        return 1
+
+    async def click(self):
+        self.page.clicks.append("card")
+        raise Exception("Timeout 30000ms exceeded.")
+
+
+class _CardTimesOut(CvvPage):
+    def get_by_label(self, pattern):
+        return _Label(False)
+
+    def get_by_role(self, role, name=None):
+        if role == "radio":
+            return _Card(self)
+        self.clicks.append(role)
+        return _Label(False)
+
+
+class PageTimeoutTest(unittest.IsolatedAsyncioTestCase):
+    # tote-hq/changuito-tasks#272
+    async def test_shop_goto_timeout_is_a_page_timeout_stop(self):
+        page = _ShopGotoTimesOut(
+            [{"name": "Yerba Playadito", "href": _PRODUCT}],
+            [_cart(["Yerba Playadito"])],
+        )
+        out = await _driver(page).shop([{"name": "yerba playadito", "sku": "222"}])
+        self.assertEqual(out, {"needs_human": True, "reason": "page_timeout"})
+        self.assertEqual([t for t in page.trace if t[0] != "goto"], [])
+
+    async def test_shop_add_click_timeout_is_a_page_timeout_stop(self):
+        page = _ShopAddTimesOut(
+            [{"name": "Yerba Playadito", "href": _PRODUCT}],
+            [_cart(["Yerba Playadito"])],
+        )
+        driver = _driver(page)
+        out = await driver.shop([{"name": "yerba playadito", "sku": "222"}])
+        self.assertEqual(out, {"needs_human": True, "reason": "page_timeout"})
+        self.assertEqual(page.trace.count(("click", "Agregar")), 1)
+        self.assertFalse(any(t[0] == "cart" for t in page.trace if isinstance(t, tuple)))
+        self.assertEqual(driver._added, set())
+
+    async def test_prepare_payment_click_timeout_needs_a_person(self):
+        page = _CardTimesOut()
+        out = await _driver(page).prepare_payment()
+        self.assertEqual(out, {"needs_human": True, "reason": "page_timeout"})
+        self.assertEqual(page.clicks, ["card"])
+
 
 if __name__ == "__main__":
     unittest.main()

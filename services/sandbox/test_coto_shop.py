@@ -442,6 +442,38 @@ class EmptyCartTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Vaciar Carro", page.clicks)
         self.assertNotIn("Guardar Carro", page.clicks)
 
+class _DeleteTimesOut(CartDom):
+    def __init__(self, payloads):
+        super().__init__(payloads)
+
+        def boom(_node):
+            raise Exception("Timeout 30000ms exceeded.")
+
+        for delete in self.deletes:
+            delete.on_click = boom
+
+
+class _CartGotoTimesOut(CartDom):
+    async def goto(self, url, **kwargs):
+        self.gotos.append(url)
+        raise Exception("Timeout 30000ms exceeded.")
+
+
+class EmptyCartPageTimeoutTest(unittest.IsolatedAsyncioTestCase):
+    # tote-hq/changuito-tasks#272
+    async def test_empty_cart_delete_timeout_is_a_page_timeout_stop(self):
+        page = _DeleteTimesOut([_cart(["Yerba", "Leche"])])
+        out = await empty_cart(page)
+        self.assertEqual(out, {"needs_human": True, "reason": "page_timeout"})
+        self.assertEqual(page.clicks, ["Eliminar producto"])
+        self.assertNotIn("Si, eliminar", page.clicks)
+
+    async def test_empty_cart_goto_timeout_is_a_page_timeout_stop(self):
+        page = _CartGotoTimesOut([_cart(["Yerba"])])
+        out = await empty_cart(page)
+        self.assertEqual(out, {"needs_human": True, "reason": "page_timeout"})
+        self.assertEqual(page.clicks, [])
+
 
 if __name__ == "__main__":
     unittest.main()
