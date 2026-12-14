@@ -5,6 +5,7 @@ import { use, useEffect, useRef, useState } from 'react';
 import styles from '../../admin.module.css';
 import { controlView, type OperatorControl } from '../../../../lib/admin/control-view.ts';
 import { applyViewerEvent, type ViewerPhase } from '../../../../lib/admin/loading.ts';
+import { replayLink, timelineRows, type TimelineEvent } from '../../../../lib/admin/order-timeline.ts';
 import { VIEWER_BLANK_NOTE, viewerConnectMessage, viewerFrameReady, viewerLoadNote, viewerReadyFromFrame } from '../../../../lib/admin/viewer-connect.ts';
 
 /**
@@ -98,12 +99,32 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
   const [resumeNote, setResumeNote] = useState<string | null>(null);
   const [controlSnap, setControlSnap] = useState<ControlSnap>({ control: null, phase: null });
   const [controlPending, setControlPending] = useState(false);
+  const [timeline, setTimeline] = useState<{ events: TimelineEvent[]; replayUrl: string | null } | null>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const pending = useRef<{ url: string; jobId: string; ticket: string } | null>(null);
   const srcSetAt = useRef<number | null>(null);
   const readyAt = useRef<number | null>(null);
   const srcRef = useRef('');
   srcRef.current = src;
+
+  useEffect(() => {
+    let stop = false;
+    const load = () => {
+      void fetch(`/api/admin/orders/${id}/events`, { cache: 'no-store' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((body: { events?: TimelineEvent[]; replayUrl?: unknown } | null) => {
+          if (stop || !body || !Array.isArray(body.events)) return;
+          setTimeline({ events: body.events, replayUrl: replayLink(body.replayUrl) });
+        })
+        .catch(() => {});
+    };
+    load();
+    const timer = setInterval(load, 10_000);
+    return () => {
+      stop = true;
+      clearInterval(timer);
+    };
+  }, [id]);
 
   useEffect(() => {
     void fetch('/api/admin/session', { cache: 'no-store' })
@@ -343,6 +364,32 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
             </button>
           ) : null}
         </div>
+      </section>
+      <section data-testid="admin-order-timeline" aria-label="Línea de tiempo" style={{ margin: '16px 0' }}>
+        <h2 style={{ fontSize: '1.1rem' }}>Línea de tiempo</h2>
+        {timeline?.replayUrl ? (
+          <p>
+            <a data-testid="admin-replay-link" href={timeline.replayUrl} rel="noreferrer">
+              Ver replay de la sesión
+            </a>
+          </p>
+        ) : null}
+        {timeline === null ? (
+          <p role="status">Cargando eventos…</p>
+        ) : timeline.events.length === 0 ? (
+          <p>Todavía no hay eventos para este pedido.</p>
+        ) : (
+          <ol style={{ listStyle: 'none', padding: 0, margin: 0 }}>
+            {timelineRows(timeline.events).map((row) => (
+              <li key={row.key} data-testid="admin-timeline-row" style={{ padding: '6px 0', borderBottom: '1px solid #d6d3d1' }}>
+                <time style={{ fontVariantNumeric: 'tabular-nums' }}>{row.time}</time>{' '}
+                <strong>{row.label}</strong> <span>· {row.source}</span>
+                {row.actor ? <span> · {row.actor}</span> : null}
+                {row.facts ? <div style={{ fontSize: '0.9rem', color: 'inherit', opacity: 0.85 }}>{row.facts}</div> : null}
+              </li>
+            ))}
+          </ol>
+        )}
       </section>
       {src ? (
         <iframe

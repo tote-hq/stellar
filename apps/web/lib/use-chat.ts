@@ -30,6 +30,7 @@ import type { ChatImage } from './chat-image.ts';
 import { parseEvents, type ChatRequest, type UiEvent } from './protocol';
 import { ensureUserCookie } from './session-login';
 import type { WalletSigner } from './wallet-proof.ts';
+import { replayHeaders } from './posthog.ts';
 
 /**
  * One turn at a time against /api/chat, decoded from SSE.
@@ -163,7 +164,7 @@ export function useChat(auth?: UseChatAuth) {
       };
       return fetch('/api/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json', ...replayHeaders() },
         body: JSON.stringify(body),
         signal: controller.signal,
         credentials: 'same-origin',

@@ -338,6 +338,20 @@ needs them.
 | `REAL_MODE_ALLOWLIST_ADDRESSES` | who may pay — see [2.8](#28-who-may-pay) | server only |
 | `REAL_MODE_OPEN_TO_ALL` | optional, `1` to drop that list — read [2.8](#28-who-may-pay) first | server only |
 
+**Observability (#278):**
+
+| Name | Value | Exposed to |
+|---|---|---|
+| `TELEGRAM_BOT_TOKEN` | optional secret, the bot that sends order alerts | server only |
+| `TELEGRAM_CHAT_ID` | optional secret, the chat that receives them | server only |
+| `POSTHOG_PROJECT_ID` | optional, the numeric PostHog project id, a build variable | server only |
+
+The two Telegram values are secrets set on the dashboard by a person, never in
+the repo. With either unset, alerts are off and nothing else changes. The token
+is used only to build the request URL; it is never logged. `POSTHOG_PROJECT_ID`
+turns the admin timeline's replay link on. Without it the link is hidden. See
+[docs/observability.md](docs/observability.md).
+
 **Still configured for the escrow:**
 `STELLAR_RESOLVER_SECRET` and `STELLAR_RESOLVER_SECRET_MAINNET`. Settle and
 refund need the resolver secret. The faucet is not an environment variable:

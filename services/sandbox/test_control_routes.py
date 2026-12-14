@@ -173,6 +173,53 @@ class ControlRouteTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("url", body)
 
 
+    async def test_post_job_stores_trace(self):
+        """#278: x-chg-trace is kept on the job; a non-hex trace is not."""
+        from unittest.mock import patch
+
+        order = "ab" * 32
+        body = {
+            "order_id": order, "mode": "coto_real", "fulfillment": "pickup", "city": "CABA",
+            "account_id": "coto-1", "items": [{"name": "Leche", "quantity": 1, "sku": "1"}],
+        }
+        env = {"OPERATOR_COTO_1_USER": "u-sentinel", "OPERATOR_COTO_1_PASSWORD": "p-sentinel"}
+        created = []
+        try:
+            with patch.dict(os.environ, env, clear=False):
+                headers = {**self._headers(), "x-chg-trace": order}
+                response = await _call(self.server.app, "POST", "/jobs", headers=headers, body=body)
+                self.assertEqual(response["status"], 200)
+                job_id = json.loads(response["body"])["job_id"]
+                created.append(job_id)
+                self.assertEqual(self.server.jobs[job_id]["trace"], order)
+
+                other = {**body, "order_id": "cd" * 32}
+                headers = {**self._headers(), "x-chg-trace": "not-hex"}
+                response = await _call(self.server.app, "POST", "/jobs", headers=headers, body=other)
+                job_id = json.loads(response["body"])["job_id"]
+                created.append(job_id)
+                self.assertNotIn("trace", self.server.jobs[job_id])
+        finally:
+            for job_id in created:
+                self.server.jobs.pop(job_id, None)
+            while not self.server.queue.empty():
+                self.server.queue.get_nowait()
+
+    async def test_get_job_returns_events(self):
+        """#278: GET /jobs/{id} returns the job's event list."""
+        import obs
+
+        job = self._job()
+        obs.event(job, "phase", phase="shop", street="Aguirre 325")
+        response = await self._send("GET", f"/jobs/{self.job_id}")
+        self.assertEqual(response["status"], 200)
+        events = json.loads(response["body"])["events"]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["kind"], "phase")
+        self.assertEqual(events[0]["seq"], 1)
+        self.assertEqual(events[0]["phase"], "shop")
+        self.assertNotIn("street", events[0])
+
 class _Socket:
     def __init__(self, ticket, origin="https://sandbox.example"):
         self.scope = {"subprotocols": ["changuito.viewer", ticket]}

@@ -83,6 +83,16 @@ _STOP_REASONS = {
 PAY_MIN_REMAINING_S = 30 * 60
 
 
+
+def _ev(job, kind: str, **fields) -> None:
+    """obs.event, guarded here too: a timeline row never changes the run (#278)."""
+    try:
+        import obs
+
+        obs.event(job, kind, **fields)
+    except Exception:
+        return
+
 def _operator_wait_ms(job) -> int:
     """The job's wait, or half an hour when the field is missing or not a positive int."""
     raw = job.get("operator_wait_ms") if isinstance(job, dict) else None
@@ -161,7 +171,14 @@ async def relay_otp(job, challenge_id: str, code: str, *, now_ms: int) -> str:
 
     Returns accepted, expired, or rejected. The code stays a local: the job
     records how many attempts this challenge id has used, and nothing else.
+    The timeline gets the outcome only (#278).
     """
+    outcome = await _relay_otp(job, challenge_id, code, now_ms=now_ms)
+    _ev(job, "operator_otp", outcome=outcome)
+    return outcome
+
+
+async def _relay_otp(job, challenge_id: str, code: str, *, now_ms: int) -> str:
     if not isinstance(job, dict) or not isinstance(challenge_id, str) or not challenge_id:
         return "rejected"
     if not isinstance(code, str) or re.fullmatch(r"\d{4,8}", code) is None:
@@ -394,6 +411,41 @@ def _leave_challenge(job) -> None:
     job.pop("challenge", None)
 
 
+def _shop_with_events(job, driver):
+    """driver.shop with a line_result hook on the job's timeline (#278)."""
+    try:
+        driver.on_line = lambda **fields: _ev(job, "line_result", **fields)
+    except Exception:
+        pass
+    return driver.shop(job.get("items") or [])
+
+
+def _last_admin(job) -> str | None:
+    """The 12-hex admin stamp on the last control entry, or None."""
+    log = job.get("control_log") if isinstance(job, dict) else None
+    if not isinstance(log, list) or not log or not isinstance(log[-1], dict):
+        return None
+    admin = log[-1].get("admin")
+    return admin if isinstance(admin, str) and _ADMIN_STAMP.fullmatch(admin) else None
+
+
+def _note_basket_diff(job, quote) -> None:
+    """basket_diff on the timeline (#278). Observes only: never decides the pay."""
+    try:
+        goods = quote.get("goods_centavos") if isinstance(quote, dict) else None
+        approved = job.get("approved_goods_centavos") if isinstance(job, dict) else None
+        items = job.get("items") if isinstance(job, dict) else None
+        count = len(items) if isinstance(items, list) else None
+        if type(goods) is not int or type(approved) is not int:
+            _ev(job, "basket_diff", outcome="unknown", count=count)
+            return
+        delta = goods - approved
+        _ev(job, "basket_diff", centavos=goods, deltaCentavos=delta, count=count,
+                  outcome="match" if delta == 0 else "differs")
+    except Exception:
+        pass
+
+
 def _alert_outcome(result: dict) -> str:
     """Closing notice for a wait that is already over. It does not decide the result."""
     if result.get("cleared"):
@@ -549,6 +601,8 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
     # Stored only after the challenge exists, and only for a reason in the set.
     if reason in _STOP_REASONS:
         job["challenge"]["reason"] = reason
+    if kind != "takeover":
+        _ev(job, "operator_alerted", pageKind=kind, reason=reason if reason in _STOP_REASONS else None)
     page = getattr(driver, "page", None)
     job_id = str(job.get("job_id") or "")
     state = {"kind": kind}
@@ -571,6 +625,11 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
     alert_key = order_id or job.get("job_id")
 
     def _close(result: dict) -> dict:
+        if isinstance(result, dict):
+            try:
+                _ev(job, "operator_outcome", outcome=_alert_outcome(result), ms=max(0, now_ms() - start))
+            except Exception:
+                pass
         if not alerting or not isinstance(result, dict):
             return result
         try:
@@ -639,6 +698,12 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
                 continue
             if job.pop("resume_requested", False):
                 resumed = await _apply_resume(job, driver, where, phases, state, now_ms)
+                _ev(
+                    job,
+                    "operator_resume",
+                    admin=_last_admin(job),
+                    outcome="continued" if resumed is None else ("cleared" if resumed.get("cleared") else "ended"),
+                )
                 if resumed is not None:
                     return _close(resumed)
                 continue
@@ -715,6 +780,11 @@ async def _shopper(job, driver, where, phases, now_ms, sleep, log, ask: dict) ->
             job.pop("prompt", None)
             _leave_challenge(job)
             resumed = await driver.apply_answer(field, value)
+            _ev(
+                job,
+                "shopper_answer",
+                outcome="asked_again" if resumed.get("needs_shopper") else ("failed" if resumed.get("fail") else "applied"),
+            )
             if resumed.get("needs_shopper"):
                 return await _shopper(job, driver, where, phases, now_ms, sleep, log, resumed["needs_shopper"])
             if resumed.get("fail"):
@@ -857,6 +927,7 @@ async def _guarded_payment(job, driver, phases, now_ms, sleep, log, token, origi
         quote = await driver.read_totals()
     except Exception:
         quote = None
+    _note_basket_diff(job, quote)
     decision = _pay_decision(job, quote, now_ms())
     if decision.get("question"):
         asked = await _shopper(job, driver, "payment", phases, now_ms, sleep, log, decision["question"])
@@ -938,7 +1009,7 @@ async def run_coto_real(job, driver, *, now_ms: Now, sleep: Sleep, log: Log,
                 if name == "shop":
                     if stopped:
                         log(f"phase={name} code=handback")
-                    return await one("shop", await _run_phase(job, driver.shop(job.get("items") or [])))
+                    return await one("shop", await _run_phase(job, _shop_with_events(job, driver)))
                 if name == "login":
                     if stopped:
                         log(f"phase={name} code=handback")
@@ -998,7 +1069,7 @@ async def run_coto_real(job, driver, *, now_ms: Now, sleep: Sleep, log: Log,
     if not phase_order_ok(phases + ["shop"]):
         phases.append("shop")
         return emit(_fail("shop", "phase_order", phases))
-    shopped = await one("shop", await _run_phase(job, driver.shop(job.get("items") or [])))
+    shopped = await one("shop", await _run_phase(job, _shop_with_events(job, driver)))
     if shopped:
         return emit(shopped)
     checked = await one("checkout", await _run_phase(job, driver.checkout()))

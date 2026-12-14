@@ -28,6 +28,7 @@ import { PasswordInput } from './PasswordInput';
 import { ManualPaymentPanel } from './ManualPaymentPanel';
 import { GuidedCheckout } from './GuidedCheckout';
 import { flowLabels, flowRailIndex, flowScreen } from '../lib/checkout/flow.ts';
+import { captureCheckoutStep, replayHeaders } from '../lib/posthog.ts';
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -131,6 +132,10 @@ export function CheckoutModal({
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [promptAnswer, setPromptAnswer] = useState('');
   const [step, setStep] = useState<Step>('login');
+  const stepOrderId = quote?.orderId ?? null;
+  useEffect(() => {
+    captureCheckoutStep(step, stepOrderId);
+  }, [step, stepOrderId]);
   const [error, setError] = useState<string | null>(null);
   const [cardSent, setCardSent] = useState(false);
   const [funding, setFunding] = useState(false);
@@ -217,7 +222,7 @@ export function CheckoutModal({
         else if (demoTopUp) quoteBody.checkoutPath = payRetailer === 'coto' ? 'solo_coto' : 'dual';
         const res = await fetchAs({ address: wallet.address, sign: wallet.accessToken }, '/api/checkout/quote', {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', ...replayHeaders() },
           body: JSON.stringify(quoteBody),
         });
         const body = await res.json().catch(() => null);
@@ -380,7 +385,7 @@ export function CheckoutModal({
       const sig = fundedSig;
       const res = await fetchAs({ address: wallet.address, sign: wallet.accessToken }, '/api/checkout/start', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...replayHeaders() },
         body: JSON.stringify({
           orderId: quote.orderId,
           openSig: sig,

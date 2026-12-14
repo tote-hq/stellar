@@ -54,6 +54,7 @@ import { useShop } from './ShopProvider';
 import { MarkdownText } from './MarkdownText';
 import { ReportBug } from './ReportBug';
 import { ToolTrail } from './ToolTrail';
+import { replayHeaders } from '../lib/posthog.ts';
 
 /** Same breakpoint as the phone layout in globals.css. */
 const NARROW = '(max-width: 560px)';
@@ -1323,7 +1324,7 @@ function DualCheckout({
             }
             void fetch('/api/checkout/quote', {
               method: 'POST',
-              headers: { 'content-type': 'application/json' },
+              headers: { 'content-type': 'application/json', ...replayHeaders() },
               body: JSON.stringify(body),
             });
           }

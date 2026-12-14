@@ -122,6 +122,9 @@ export interface CheckoutRecord {
   resultMessage?: string;
   /** The unknown-outcome operator alert has already been logged for this order. */
   unknownAlerted?: boolean;
+  /** #278: the timeline already has this order's job_end / closed row. */
+  obsJobEnd?: boolean;
+  obsClosed?: boolean;
 }
 
 const TTL_SECONDS = 60 * 60 * 24;

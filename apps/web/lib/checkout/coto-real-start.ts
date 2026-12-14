@@ -21,6 +21,7 @@ import {
 import { fetchOperatorAccountIds, startCotoRealJob, type CotoRealDelivery, type SandboxItem } from './sandbox.ts';
 import { baseFor, instanceUrls } from './sandbox-instances.ts';
 import { checkoutStore, type CheckoutRecord } from './store.ts';
+import { recordOrderEvent } from '../obs/order-events.ts';
 
 type EscrowOrder = { buyer: string; status: string; amount: bigint; basketHash: string; deadline?: number };
 type EscrowRead = (orderId: string) => Promise<EscrowOrder | null>;
@@ -171,12 +172,16 @@ async function applyHold(rec: CheckoutRecord, result: AcquireResult): Promise<Re
     return refundLocked(rec);
   }
   if (result.kind === 'queued') {
+    if (!rec.operatorQueuedAt) await recordOrderEvent(rec.orderId, 'account_queued', { count: result.position });
     rec.operatorQueuedAt = rec.operatorQueuedAt ?? Date.now();
     delete rec.operatorAccountId;
     await checkoutStore().set(rec);
     return Response.json(cotoShopperBody(rec, 'shopping', null, null, result.position), {
       headers: { 'cache-control': 'no-store' },
     });
+  }
+  if (rec.operatorAccountId !== result.accountId) {
+    await recordOrderEvent(rec.orderId, 'account_acquired', { account: result.accountId });
   }
   rec.operatorAccountId = result.accountId;
   rec.operatorCapRemaining = result.capRemainingCentavos;
@@ -231,6 +236,11 @@ async function launchCotoJob(rec: CheckoutRecord, city: string): Promise<Respons
   rec.startedAt = Date.now();
   delete rec.operatorQueuedAt;
   await checkoutStore().set(rec);
+  await recordOrderEvent(rec.orderId, 'job_started', {
+    jobId: rec.jobId ?? null,
+    account: rec.operatorAccountId ?? null,
+    outcome: rec.jobId === 'none' ? 'start_failed' : 'started',
+  });
   const shown = cotoShopperBody(rec, 'shopping', null);
   if (rec.jobId === 'none' && rec.error) shown.error = rec.error;
   return Response.json(shown, { headers: { 'cache-control': 'no-store' } });
@@ -322,6 +332,7 @@ export async function startCotoRealCheckout(rec: CheckoutRecord, openSig: string
     }
     rec.openSig = openSig ?? rec.openSig;
     rec.mode = 'live';
+    await recordOrderEvent(rec.orderId, 'open_confirmed', { outcome: 'open' });
     if (rec.fulfillmentMode?.mode === 'operator') {
       const deadlineMs = typeof order.deadline === 'number'
         ? order.deadline * 1000

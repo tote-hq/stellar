@@ -143,3 +143,38 @@ test('AP-12 Moneda de prueba stays inside 40rem and keeps the card order', async
   expect(guest!.y).toBeLessThan(signedIn!.y);
   await page.screenshot({ path: 'test-results/admin-pages/usdc-desktop.png' });
 });
+
+test('AP-13 the order page shows the timeline and the replay link', async ({ page }) => {
+  const replay = 'https://us.posthog.com/project/12345/replay/0193b2a0-7c1e-7a3b-9f00-1234567890ab';
+  const t0 = Date.UTC(2026, 11, 14, 12, 0, 0);
+  await page.route('**/api/admin/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/admin/session') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ csrf: 'e2e-csrf' }) });
+    }
+    if (path === `/api/admin/orders/${SAMPLE_ORDER}/events`) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'cache-control': 'no-store' },
+        body: JSON.stringify({
+          replayUrl: replay,
+          events: [
+            { orderId: SAMPLE_ORDER, source: 'sandbox', seq: 1, kind: 'operator_takeover', at: t0 + 2000, detail: { admin: '0123456789ab', phase: 'shop' } },
+            { orderId: SAMPLE_ORDER, source: 'web', seq: null, kind: 'quote', at: t0, detail: { chain: 'coto' } },
+          ],
+        }),
+      });
+    }
+    return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
+  });
+  await signIn(page);
+  await page.goto(`${ORIGIN}/orders/${SAMPLE_ORDER}`);
+  const timeline = page.getByTestId('admin-order-timeline');
+  await expect(timeline).toBeVisible();
+  const rows = timeline.getByTestId('admin-timeline-row');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText('Cotización');
+  await expect(rows.nth(1)).toContainText('operador 0123456789ab');
+  await expect(page.getByTestId('admin-replay-link')).toHaveAttribute('href', replay);
+});

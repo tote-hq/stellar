@@ -43,6 +43,7 @@ import { contractIds } from '../../../../lib/contract-ids.ts';
 import { readSessionUser, sessionMismatchResponse } from '../../../../lib/session-match.ts';
 import { basketHash, DEFAULT_TIMEOUT_SECS, newOrderId, toHex } from '../../../../lib/order.ts';
 import { centsToUnits } from '../../../../lib/stellar.ts';
+import { noteQuote } from '../../../../lib/obs/lifecycle.ts';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -84,6 +85,12 @@ function isCart(c: unknown): c is Cart {
 }
 
 export async function POST(req: Request): Promise<Response> {
+  const res = await postQuote(req);
+  await noteQuote(req, res);
+  return res;
+}
+
+async function postQuote(req: Request): Promise<Response> {
   const user = await readSessionUser(req);
   if (!user.ok && user.mismatch) return sessionMismatchResponse(req);
   if (!user.ok) return Response.json({ error: 'Iniciá sesión para pagar.' }, { status: 401 });

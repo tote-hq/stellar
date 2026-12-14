@@ -34,6 +34,7 @@ import {
   shopperNamedRetailer,
   type RenderCache,
 } from './render-tools.ts';
+import { logCartChanged } from '../obs/cart-log.ts';
 
 /** A basket takes a handful of searches. Past this the model is stuck, not working. */
 const MAX_HOPS = 12;
@@ -510,6 +511,7 @@ export async function runTurn(
     // teaches the model not to call tools in parallel.
     const results: Anthropic.ToolResultBlockParam[] = [];
     for (const use of chooseRetailerFirst(uses)) {
+      const linesBefore = (turn.cache.cart?.lines ?? []).map((l) => ({ skuId: l.skuId, quantity: l.quantity }));
       // The trail is for work, not for drawing. An MCP call reaches a
       // supermarket and can take twenty seconds, so naming it explains the
       // wait and a ✗ explains a gap in the answer. A render tool only moves
@@ -663,7 +665,9 @@ export async function runTurn(
       // that is not a recommendation — there is exactly one and the user
       // built it — so a change to it draws itself instead of waiting for the
       // model to call render_cart. See autoRenderCart in render-tools.ts.
-      autoRenderCart(turn.cache, emit);
+      if (autoRenderCart(turn.cache, emit)) {
+        logCartChanged(session.id, 'hop', turn.cache.cart, linesBefore, hop);
+      }
 
       if (use.name === 'get_cart_link') {
         const note = await autoCompare({

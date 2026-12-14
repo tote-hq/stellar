@@ -365,6 +365,15 @@ class ManualSessions:
                 line += " " + format_viewer_counts(gate.counts, gate.dropped)
             print(line, flush=True)
             try:
+                import obs
+
+                counts = gate.counts if gate is not None else {}
+                obs.event(job, "operator_input", admin=who if isinstance(who, str) and len(who) == 12 and all(c in "0123456789abcdef" for c in who) else None, ms=secs * 1000,
+                          clicks=int(counts.get(5, 0)), keys=int(counts.get(4, 0)),
+                          outcome="sealed" if close_code == SEALED_CLOSE else "closed")
+            except Exception:
+                pass
+            try:
                 await ws.close(code=close_code or 1000)
             except (RuntimeError, WebSocketDisconnect):
                 pass

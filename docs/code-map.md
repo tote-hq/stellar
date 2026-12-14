@@ -64,6 +64,11 @@ Pages: `apps/web/app/admin-portal`. The account screen is `apps/web/app/admin-po
 HTTP: `apps/web/app/api/admin`. Operator resume: `apps/web/app/api/admin/orders/[id]/resume/route.ts`. Account screen: `apps/web/app/api/admin/accounts/[id]/session/route.ts` and `apps/web/app/api/admin/accounts/[id]/viewer/route.ts`.
 Tests: `apps/web/lib/test/admin-gate.test.ts`, `apps/web/lib/test/admin-order-resume.test.ts`, `apps/web/lib/test/admin-checkout.test.ts`, `apps/web/lib/test/admin-loading.test.ts`, `apps/web/lib/test/admin-control-view.test.ts`, `apps/web/lib/test/operator-console.test.ts`, `apps/web/lib/test/account-screen.test.ts`, `apps/web/lib/test/account-page.test.ts`, `e2e/operator-console.spec.ts`.
 
+## Observability
+
+Order timeline, structured logs and alerts: `apps/web/lib/obs`, with `apps/web/lib/obs/log.ts`, `apps/web/lib/obs/order-events.ts`, `apps/web/lib/obs/lifecycle.ts`, `apps/web/lib/obs/cart-log.ts` and `apps/web/lib/obs/telegram.ts`. Table: `supabase/migrations/0016_order_event.sql`. Admin route: `apps/web/app/api/admin/orders/[id]/events/route.ts`; rows: `apps/web/lib/admin/order-timeline.ts`. Sandbox side: `services/sandbox/obs.py`. How to use it: `docs/observability.md`.
+Tests: `apps/web/lib/test/obs-log.test.ts`, `apps/web/lib/test/order-events.test.ts`, `apps/web/lib/test/lifecycle-events.test.ts`, `apps/web/lib/test/telegram-alert.test.ts`, `apps/web/lib/test/order-timeline.test.ts`, `apps/web/lib/test/cart-changed-log.test.ts`, `apps/web/lib/test/console-safety.test.ts`, `services/sandbox/test_obs.py`, `services/sandbox/test_events_flow.py`.
+
 ## Tests
 
 Unit tests live in `apps/web/lib/test` and `packages/mcp/src/test`. Browser specs live in `e2e`.

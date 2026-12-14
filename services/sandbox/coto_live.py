@@ -949,7 +949,29 @@ class LiveCotoDriver:
     async def empty_cart(self) -> dict:
         return await _empty_operator_cart(self.page)
 
+    def _note_line(self, line: str, item, outcome: str, reason=None) -> None:
+        """line_result for the timeline (#278). Observes only; never raises."""
+        hook = getattr(self, "on_line", None)
+        if hook is None:
+            return
+        try:
+            sku = item.get("sku") or item.get("skuId") if isinstance(item, dict) else None
+            hook(line=line or None, sku=sku if isinstance(sku, str) else None, outcome=outcome, reason=reason)
+        except Exception:
+            return
+
     async def shop(self, items: list) -> dict:
+        result = await self._shop(items)
+        if isinstance(result, dict) and not result.get("ok"):
+            line = getattr(self, "_failed_line", "")
+            item = getattr(self, "_failed_item", None)
+            if result.get("needs_human"):
+                self._note_line(line, item, "needs_human", result.get("reason"))
+            elif result.get("fail"):
+                self._note_line(line, item, "rejected", str(result.get("fail")))
+        return result
+
+    async def _shop(self, items: list) -> dict:
         for item in items:
             if not isinstance(item, dict):
                 return {"fail": "sku_rejected"}
@@ -958,6 +980,7 @@ class LiveCotoDriver:
             key = _norm_name(line) if line else ""
             if key and key in self._added:
                 continue
+            self._failed_line, self._failed_item = line, item
             target = _product_target(item)
             if target is None:
                 return _sku_rejected(line)
@@ -1004,6 +1027,7 @@ class LiveCotoDriver:
                 return {"needs_human": True, "reason": "line_unverified"}
             if key:
                 self._added.add(key)
+            self._note_line(line, item, "added")
         return {"ok": True}
 
     async def _detail_add(self, line: str):
