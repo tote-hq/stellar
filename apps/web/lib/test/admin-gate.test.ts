@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
-import { signAdminCookie, verifyAdminCookie } from '../admin/cookie.ts';
+import { adminSetCookie, issueAdminCookie, signAdminCookie, verifyAdminCookie } from '../admin/cookie.ts';
 import { decideAdmin } from '../admin/gate.ts';
 
 describe('admin gate', () => {
@@ -136,5 +136,28 @@ describe('admin gate', () => {
     const src = readFileSync(new URL('../../app/admin-portal/page.tsx', import.meta.url), 'utf8');
     assert.match(src, /<a href=\{`\/orders\/\$\{note\.orderId\}`\}>/);
     assert.doesNotMatch(src, /orderId \?\? ''/);
+  });
+});
+
+describe('admin session length', () => {
+  const DAYS_30 = 30 * 24 * 60 * 60 * 1000;
+  const env: NodeJS.ProcessEnv = { ...process.env, ADMIN_SESSION_SECRET: 'x'.repeat(32) };
+
+  it('the admin cookie lives 30 days', () => {
+    assert.match(adminSetCookie('t'), /Max-Age=2592000(;|$)/);
+  });
+
+  it('an issued admin session expires in 30 days', async () => {
+    const issued = await issueAdminCookie(env);
+    assert.ok(issued);
+    assert.ok(Math.abs(issued.payload.exp - Date.now() - DAYS_30) < 60_000);
+  });
+
+  it('a cookie past 30 days is refused', async () => {
+    const issued = await issueAdminCookie(env);
+    assert.ok(issued);
+    const secret = env.ADMIN_SESSION_SECRET as string;
+    assert.ok(await verifyAdminCookie(issued.token, secret, issued.payload.exp - 1));
+    assert.equal(await verifyAdminCookie(issued.token, secret, issued.payload.exp + 1), null);
   });
 });
