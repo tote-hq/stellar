@@ -309,6 +309,46 @@ class ProfileRunTest(unittest.IsolatedAsyncioTestCase):
             self._restore()
 
 
+    async def test_run_live_clears_before_launch(self):
+        """#276: a stale lock planted in the profile is gone before launch."""
+        from unittest.mock import patch
+
+        events = []
+        context = _CookieContext(events)
+        seen = {}
+
+        class _Seeing(_Chromium):
+            async def launch_persistent_context(self, profile, **_kwargs):
+                seen["lock"] = os.path.lexists(os.path.join(profile, "SingletonLock"))
+                return context
+
+        chromium = _Seeing({"started": asyncio.Event(), "release": asyncio.Event()}, context=context)
+        self._playwright(chromium)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                wrapper = os.path.join(tmp, "browser.sh")
+                open(wrapper, "w").close()
+                profile = Path(tmp) / "coto-profiles" / "coto-1"
+                profile.mkdir(parents=True)
+                os.symlink("gone-host-4242", profile / "SingletonLock")
+                job = {"job_id": "job-lock", "account_id": "coto-1", "items": [], "delivery": {}}
+                env = {"MANUAL_CHROMIUM_WRAPPER": wrapper, "DISPLAY": ":99", "SANDBOX_DATA_DIR": tmp}
+                out = io.StringIO()
+                with patch.dict(os.environ, env, clear=False):
+                    with patch("coto_live.run_coto_real", _done):
+                        with redirect_stdout(out):
+                            await run_live(
+                                job, user="u", password="p", token="", origin="https://sandbox.example",
+                            )
+                text = out.getvalue()
+                self.assertFalse(seen["lock"])
+                self.assertIn("coto-profile lock=cleared account=coto-1", text)
+                self.assertNotIn("gone-host", text)
+                self.assertNotIn(tmp, text)
+        finally:
+            self._restore()
+
+
 class _CookiePage:
     """A page that can answer the delivery read, so the job opens the store."""
 

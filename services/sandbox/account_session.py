@@ -26,7 +26,14 @@ import time
 from coto_api import api_session
 from coto_cookies import restore_session_cookies, save_session_cookies
 import coto_real
-from coto_live import _ACCOUNT_ID, _account_lock, _chromium_env, coto_profile_dir, fill_login_form
+from coto_live import (
+    _ACCOUNT_ID,
+    _account_lock,
+    _chromium_env,
+    clear_stale_profile_lock,
+    coto_profile_dir,
+    fill_login_form,
+)
 
 # Twenty minutes without a connected viewer. The relay refreshes `viewer_seen`
 # while the socket is open, so a person at the screen keeps it up.
@@ -186,6 +193,13 @@ async def open_session(account_id: str, *, launch=None, sleep=None, now_ms=None)
             raise ScreenUnavailable()
         opener = launch or _launch
         clock = now_ms or _now_ms
+        # A lock left on the volume by a container that is gone makes Chromium
+        # exit at start (TargetClosedError). We hold the account lock here.
+        try:
+            lock_state = clear_stale_profile_lock(profile)
+        except OSError:
+            lock_state = "error"
+        print(f"coto-profile lock={lock_state} account={text}", flush=True)
         try:
             context, page = await opener(profile)
             # The opener is replaceable. `/ingresar` is the next call, so the
@@ -197,7 +211,7 @@ async def open_session(account_id: str, *, launch=None, sleep=None, now_ms=None)
             raise
         except Exception as exc:
             print(
-                f"account-session open failed account={text} error={type(exc).__name__}",
+                f"account-session open failed account={text} error={type(exc).__name__} lock={lock_state}",
                 flush=True,
             )
             raise ScreenUnavailable() from None
