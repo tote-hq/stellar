@@ -193,3 +193,31 @@ class JobStoreTest(unittest.IsolatedAsyncioTestCase):
                 await read(job_id)
         self.assertEqual(caught.exception.status_code, 404)
         self.assertEqual(caught.exception.detail, "unknown job")
+
+class JobStoreDirModeTest(unittest.TestCase):
+    """#277: the store never narrows SANDBOX_DATA_DIR, which Chromium must traverse."""
+
+    def test_store_keeps_an_existing_parent_mode(self):
+        import stat
+        from job_store import JobStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chmod(tmp, 0o755)
+            store = JobStore(str(Path(tmp) / "jobs.sqlite3"))
+            try:
+                self.assertEqual(stat.S_IMODE(os.stat(tmp).st_mode), 0o755)
+                self.assertEqual(stat.S_IMODE(os.stat(Path(tmp) / "jobs.sqlite3").st_mode), 0o600)
+            finally:
+                store.db.close()
+
+    def test_store_creates_a_missing_parent_private(self):
+        import stat
+        from job_store import JobStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp) / "data"
+            store = JobStore(str(parent / "jobs.sqlite3"))
+            try:
+                self.assertEqual(stat.S_IMODE(os.stat(parent).st_mode), 0o700)
+            finally:
+                store.db.close()
