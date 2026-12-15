@@ -8,6 +8,7 @@ import {
   type OperatorChallengeItem,
 } from '../../../../lib/admin/operator-console.ts';
 import { RECONCILE_CAP_MS, reconcileBusy } from '../../../../lib/admin/operator-reconcile.ts';
+import { registerForDesk } from '../../../../lib/admin/operator-register.ts';
 import { adminStore } from '../../../../lib/admin/store.ts';
 import { checkoutConfig, getConfig } from '../../../../lib/config.ts';
 import { fulfillmentFor, operatorAvailable } from '../../../../lib/checkout/mode.ts';
@@ -52,7 +53,9 @@ export async function GET(req: Request): Promise<Response> {
   const admin = await requireAdmin(req);
   if (!isAdmin(admin)) return admin;
 
-  await reconcileForDesk();
+  // An account an instance just started reporting gets its row first, so this
+  // load already lists it.
+  await Promise.all([reconcileForDesk(), registerForDesk()]);
 
   const accounts = await listOperatorAccounts();
   const values = await getConfig();
