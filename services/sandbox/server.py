@@ -315,7 +315,7 @@ async def open_account_session(account_id: str) -> dict:
 
 @app.get("/accounts/{account_id}/session", dependencies=[Depends(auth)])
 async def read_account_session(account_id: str) -> dict:
-    """`open`, `session`, and `since`. Nothing else."""
+    """`open`, `session`, `since`, and `last` on a closed screen. Nothing else."""
     from account_session import InvalidAccount, session_state
 
     try:

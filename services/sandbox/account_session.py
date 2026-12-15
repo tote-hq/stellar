@@ -24,7 +24,12 @@ import os
 import time
 
 from coto_api import api_session
-from coto_cookies import restore_session_cookies, save_session_cookies
+from coto_cookies import (
+    load_last_session,
+    restore_session_cookies,
+    save_last_session,
+    save_session_cookies,
+)
 import coto_real
 from coto_live import (
     _ACCOUNT_ID,
@@ -145,8 +150,17 @@ async def _idle_close(account_id: str, generation: int, sleep, now_ms) -> None:
         return
 
 
-def _closed() -> dict:
-    return {"open": False, "session": "unknown", "since": None}
+def _closed(account_id: str) -> dict:
+    """No browser is open, so `session` is unknown. `last` is what one last showed."""
+    view = {"open": False, "session": "unknown", "since": None}
+    root = os.environ.get("SANDBOX_DATA_DIR") or ""
+    if root.strip():
+        # Not `coto_profile_dir`: that one creates the directory, and this is a read.
+        profile = os.path.join(root, "coto-profiles", account_id)
+        last = load_last_session(profile, _now_ms())
+        if last is not None:
+            view["last"] = last
+    return view
 
 
 async def _view(record: dict) -> dict:
@@ -262,13 +276,16 @@ async def open_session(account_id: str, *, launch=None, sleep=None, now_ms=None)
 
 
 async def session_state(account_id: str) -> dict:
-    """`open`, `session` (`in` | `out` | `unknown` from `api_session`), and `since`."""
+    """`open`, `session` (`in` | `out` | `unknown` from `api_session`), and `since`.
+
+    A closed screen adds `last` when a browser on this profile showed one.
+    """
     text = _normalize(account_id)
     if text is None:
         raise InvalidAccount()
     record = _SESSIONS.get(text)
     if record is None:
-        return _closed()
+        return _closed(text)
     return await _view(record)
 
 
@@ -280,7 +297,7 @@ async def close_session(account_id: str) -> dict:
     record = _SESSIONS.pop(text, None)
     if record is None:
         _HELD.discard(text)
-        return _closed()
+        return _closed(text)
     idle = record.get("idle")
     if idle is not None and idle is not asyncio.current_task():
         idle.cancel()
@@ -299,6 +316,7 @@ async def close_session(account_id: str) -> dict:
     profile = record.get("profile")
     if context is not None and isinstance(profile, str) and profile:
         carried = await save_session_cookies(context, profile, _now_ms())
+        save_last_session(profile, session, _now_ms())
     if context is not None:
         try:
             await context.close()
@@ -312,7 +330,7 @@ async def close_session(account_id: str) -> dict:
         f"account-session close account={text} session={session} carried={carried}",
         flush=True,
     )
-    return _closed()
+    return _closed(text)
 
 
 async def _launch(profile: str):

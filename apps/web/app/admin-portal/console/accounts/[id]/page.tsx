@@ -265,7 +265,7 @@ export default function AccountScreenPage({ params }: { params: Promise<{ id: st
   const rows = account
     ? accountPageRows({
         account,
-        session: snap.session,
+        session: snap,
         now,
         control: control.control,
         phase: control.phase,

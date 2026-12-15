@@ -31,6 +31,7 @@
  * started, so it survives Next compiling each route into its own bundle.
  */
 
+import { lastSession } from '../admin/account-screen.ts';
 import { checkoutConfig, getConfig } from '../config.ts';
 import { hasDatabase } from '../db.ts';
 import { kvGet, kvSet } from '../kv.ts';
@@ -781,6 +782,8 @@ export interface AccountSessionView {
   open: boolean;
   session: 'in' | 'out' | 'unknown';
   since: number | null;
+  /** What a browser on this profile last showed. Only on a closed screen. */
+  last?: { session: 'in' | 'out'; at: number };
 }
 
 export type AccountSessionResult =
@@ -788,7 +791,7 @@ export type AccountSessionResult =
   | { ok: false; status: number };
 
 /**
- * The worker's session body can carry more than the three fields the console
+ * The worker's session body can carry more than the fields the console
  * shows. Anything else is dropped, and a session value that is not in, out,
  * or unknown becomes unknown, so a cookie or a URL cannot ride out on this object.
  */
@@ -798,7 +801,8 @@ function accountSessionView(body: unknown): AccountSessionView | null {
   if (typeof row.open !== 'boolean') return null;
   const session = row.session === 'in' || row.session === 'out' ? row.session : 'unknown';
   const since = typeof row.since === 'number' && Number.isFinite(row.since) ? row.since : null;
-  return { open: row.open, session, since };
+  const last = row.open ? null : lastSession(row.last);
+  return last ? { open: row.open, session, since, last } : { open: row.open, session, since };
 }
 
 async function accountSessionCall(

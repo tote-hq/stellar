@@ -4,7 +4,11 @@ Chromium drops a cookie whose expires is -1 when a persistent context
 closes. The next launch of the same profile is logged out. This module
 writes those cookies into the profile and puts them back on the next open.
 
-The file is mode 0600 inside the profile directory. Nothing here prints a
+The last session a browser on this profile showed sits next to it, as `in` or
+`out` and the time it was read. It is on the volume because every deploy
+restarts the sandbox.
+
+Both files are mode 0600 inside the profile directory. Nothing here prints a
 cookie name, a value, or the file contents.
 """
 
@@ -15,6 +19,7 @@ import os
 import tempfile
 
 FILE = "session-cookies.json"
+LAST_FILE = "last-session.json"
 MAX_AGE_MS = 12 * 60 * 60 * 1000
 
 # add_cookies takes name, value, domain, path, secure, httpOnly, and sameSite.
@@ -53,8 +58,8 @@ def _delete(path: str) -> None:
         pass
 
 
-def _write_atomic(profile: str, payload: dict) -> None:
-    dest = _dest(profile)
+def _write_atomic(profile: str, payload: dict, name: str = FILE) -> None:
+    dest = os.path.join(profile, name)
     fd, tmp = tempfile.mkstemp(dir=profile, prefix=".session-cookies.", suffix=".tmp")
     replaced = False
     try:
@@ -159,3 +164,36 @@ async def restore_session_cookies(context, profile: str, now_ms: int) -> int:
         return len(accepted)
     except Exception:
         return 0
+
+
+def save_last_session(profile: str, session: str, now_ms: int) -> bool:
+    """Remember `in` or `out`. `unknown` keeps what was there. Never raises."""
+    if session not in ("in", "out"):
+        return False
+    try:
+        _write_atomic(profile, {"session": session, "at": now_ms}, LAST_FILE)
+        return True
+    except Exception:
+        return False
+
+
+def load_last_session(profile: str, now_ms: int) -> dict | None:
+    """`{session, at}`, or None when missing, malformed, or past `MAX_AGE_MS`.
+
+    The saved cookies are dropped at that same age, so an older `in` would
+    promise a session the next browser does not get.
+    """
+    try:
+        with open(os.path.join(profile, LAST_FILE), encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    session = data.get("session")
+    at = data.get("at")
+    if session not in ("in", "out") or type(at) is not int:
+        return None
+    if now_ms - at > MAX_AGE_MS:
+        return None
+    return {"session": session, "at": at}
