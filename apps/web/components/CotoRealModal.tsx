@@ -245,10 +245,54 @@ export function CotoRealModal({
     })
     : null;
 
+  const alert = error && errorCode === 'home_minimum' ? (
+    <p role="alert" data-testid="checkout-home-minimum">
+      {error}
+    </p>
+  ) : error ? (
+    <p role="alert" data-testid="coto-real-error">
+      {error}
+    </p>
+  ) : null;
+
+  // Outside the scrolling body, so the amount, the button and an error stay
+  // on screen whatever the form or the quote grows to.
+  const payFoot =
+    resume === 'fresh' && !orderId ? (
+      <footer className="modal-pay-foot" data-testid="coto-real-foot">
+        {alert}
+        {quote ? (
+          <p className="modal-pay-total">
+            <span>{copy.lock}</span>
+            <strong>{quote.amountDisplay}</strong>
+          </p>
+        ) : alert ? null : (
+          <p className="modal-pay-hint">{copy.quoteFirst}</p>
+        )}
+        <button
+          type="button"
+          className="btn btn-pay"
+          data-testid="coto-real-lock"
+          style={{ minHeight: 44 }}
+          disabled={
+            busy ||
+            orderId !== null ||
+            !quote?.orderId ||
+            !city.trim() ||
+            (fulfillment === 'home' &&
+              (!street.trim() || !number.trim() || (quote?.cotoTicketCentavos ?? 0) < (quote?.homeMinimumCentavos ?? 3_000_000)))
+          }
+          onClick={() => void lock()}
+        >
+          {quote ? copy.lockCta(quote.amountDisplay) : copy.lockCta('')}
+        </button>
+      </footer>
+    ) : null;
+
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
       <div
-        className="modal"
+        className="modal modal-pay"
         role="dialog"
         aria-modal="true"
         aria-labelledby="coto-real-title"
@@ -261,10 +305,18 @@ export function CotoRealModal({
             ×
           </button>
         </header>
+        <div className="modal-pay-body">
         {resume === 'fresh' && !orderId ? (
-          <CheckoutModeScreen screen={{ id: 'op_pay' }} lang={lang} />
-        ) : null}
-        <p>{copy.disclosure}</p>
+          <>
+            <CheckoutModeScreen screen={{ id: 'op_pay' }} lang={lang} />
+            <details className="modal-pay-more">
+              <summary>{copy.how}</summary>
+              <p>{copy.disclosure}</p>
+            </details>
+          </>
+        ) : (
+          <p>{copy.disclosure}</p>
+        )}
         <p>{copy.never}</p>
         {resume === 'fresh' && !orderId ? (
           <>
@@ -301,28 +353,34 @@ export function CotoRealModal({
             {copy.pickup}
           </label>
         </fieldset>
-        {fulfillment === 'home' ? (
-          <div data-testid="checkout-address">
-            <label htmlFor="coto-real-street">{copy.street}</label>
-            <input id="coto-real-street" value={street} disabled={busy} onChange={(event) => { setStreet(event.target.value); dropQuote(); }} autoComplete="address-line1" style={{ minHeight: 44 }} />
-            <label htmlFor="coto-real-number">{copy.number}</label>
-            <input id="coto-real-number" value={number} disabled={busy} onChange={(event) => { setNumber(event.target.value); dropQuote(); }} style={{ minHeight: 44 }} />
-            <label htmlFor="coto-real-complement">{copy.complement}</label>
-            <input id="coto-real-complement" value={complement} disabled={busy} onChange={(event) => { setComplement(event.target.value); dropQuote(); }} style={{ minHeight: 44 }} />
-            <label htmlFor="coto-real-city">{copy.city}</label>
-            <input id="coto-real-city" value={city} disabled={busy} onChange={(event) => { setCity(event.target.value); dropQuote(); }} autoComplete="address-level2" style={{ minHeight: 44 }} />
+        <div className="modal-pay-fields">
+          {fulfillment === 'home' ? (
+            <div className="modal-pay-address" data-testid="checkout-address">
+              <div className="modal-pay-field is-wide">
+                <label htmlFor="coto-real-street">{copy.street}</label>
+                <input id="coto-real-street" value={street} disabled={busy} onChange={(event) => { setStreet(event.target.value); dropQuote(); }} autoComplete="address-line1" />
+              </div>
+              <div className="modal-pay-field">
+                <label htmlFor="coto-real-number">{copy.number}</label>
+                <input id="coto-real-number" value={number} disabled={busy} onChange={(event) => { setNumber(event.target.value); dropQuote(); }} />
+              </div>
+              <div className="modal-pay-field">
+                <label htmlFor="coto-real-complement">{copy.complement}</label>
+                <input id="coto-real-complement" value={complement} disabled={busy} onChange={(event) => { setComplement(event.target.value); dropQuote(); }} />
+              </div>
+            </div>
+          ) : null}
+          {fulfillment === 'home' || !cityProp?.trim() ? (
+            <div className="modal-pay-field">
+              <label htmlFor="coto-real-city">{copy.city}</label>
+              <input id="coto-real-city" value={city} disabled={busy} onChange={(event) => { setCity(event.target.value); dropQuote(); }} autoComplete="address-level2" />
+            </div>
+          ) : null}
+          <div className="modal-pay-field">
+            <label htmlFor="coto-real-postal">{copy.postal}</label>
+            <input id="coto-real-postal" value={postal} disabled={busy} onChange={(event) => { setPostal(event.target.value); dropQuote(); }} data-testid="coto-real-postal" autoComplete="postal-code" inputMode="text" />
           </div>
-        ) : null}
-        <label htmlFor="coto-real-postal">{copy.postal}</label>
-        <input
-          id="coto-real-postal"
-          data-testid="coto-real-postal"
-          value={postal}
-          disabled={busy}
-          onChange={(event) => { setPostal(event.target.value); dropQuote(); }}
-          autoComplete="postal-code"
-          inputMode="text"
-        />
+        </div>
         <button
           type="button"
           className="btn"
@@ -334,45 +392,33 @@ export function CotoRealModal({
           {copy.usePostal}
         </button>
         {quote ? (
-          <ul data-testid="coto-real-lines">
-            <li>
-              {copy.cotoTotal} {peso(quote.cotoTicketCentavos)}
-            </li>
-            <li>
-              {copy.diaTotal} {peso(quote.diaMatchedCentavos)}
-            </li>
-            <li>
-              {copy.gap} {peso(quote.gapCentavos)}
-            </li>
-            <li>
-              {copy.fee} {peso(quote.feeCentavos)}
-            </li>
-            <li>
-              {copy.lock} {quote.amountDisplay}
-            </li>
-            <li data-testid="checkout-shipping-provision">
-              {copy.provision} {peso(quote.shippingProvisionCentavos ?? (fulfillment === 'home' ? 400000 : 0))}
-              <span> {copy.provisionHelp}</span>
-            </li>
-          </ul>
+          <details className="modal-pay-more">
+            <summary>
+              {copy.cotoTotal} {peso(quote.cotoTicketCentavos)} · {copy.detail}
+            </summary>
+            <ul data-testid="coto-real-lines">
+              <li>
+                {copy.cotoTotal} {peso(quote.cotoTicketCentavos)}
+              </li>
+              <li>
+                {copy.diaTotal} {peso(quote.diaMatchedCentavos)}
+              </li>
+              <li>
+                {copy.gap} {peso(quote.gapCentavos)}
+              </li>
+              <li>
+                {copy.fee} {peso(quote.feeCentavos)}
+              </li>
+              <li>
+                {copy.lock} {quote.amountDisplay}
+              </li>
+              <li data-testid="checkout-shipping-provision">
+                {copy.provision} {peso(quote.shippingProvisionCentavos ?? (fulfillment === 'home' ? 400000 : 0))}
+                <span> {copy.provisionHelp}</span>
+              </li>
+            </ul>
+          </details>
         ) : null}
-        <button
-          type="button"
-          className="btn btn-pay"
-          data-testid="coto-real-lock"
-          style={{ minHeight: 44 }}
-          disabled={
-            busy ||
-            orderId !== null ||
-            !quote?.orderId ||
-            !city.trim() ||
-            (fulfillment === 'home' &&
-              (!street.trim() || !number.trim() || (quote?.cotoTicketCentavos ?? 0) < (quote?.homeMinimumCentavos ?? 3_000_000)))
-          }
-          onClick={() => void lock()}
-        >
-          {quote ? copy.lockCta(quote.amountDisplay) : copy.lockCta('')}
-        </button>
           </>
         ) : null}
         {resume === 'closed' ? (
@@ -382,15 +428,6 @@ export function CotoRealModal({
               {copy.close}
             </button>
           </>
-        ) : null}
-        {error && errorCode === 'home_minimum' ? (
-          <p role="alert" data-testid="checkout-home-minimum">
-            {error}
-          </p>
-        ) : error ? (
-          <p role="alert" data-testid="coto-real-error">
-            {error}
-          </p>
         ) : null}
         {orderId && liveScreen && liveScreen.id !== 'op_pay' ? (
           <CheckoutModeScreen
@@ -457,6 +494,9 @@ export function CotoRealModal({
         {note ? (
           <p data-testid="coto-real-status">{note}</p>
         ) : null}
+        {payFoot ? null : alert}
+        </div>
+        {payFoot}
       </div>
     </div>
   );
@@ -513,6 +553,9 @@ function modalCopy(lang: Lang) {
       disclosure:
         'You pay Changuito in testnet USDC for the Coto total plus the fee. Coto is charged on the operating card. You do not open the supermarket.',
       never: 'Changuito never asks for your password or your card.',
+      how: 'How the payment works',
+      detail: 'price details',
+      quoteFirst: 'Confirm your postal code to see how much you pay.',
       mode: 'How do you want it?',
       home: 'Home delivery',
       pickup: 'Store pickup',
@@ -544,6 +587,9 @@ function modalCopy(lang: Lang) {
     disclosure:
       'Pagás a Changuito en USDC de testnet el total de Coto más la comisión. Coto se cobra con la tarjeta operativa. No abrís el súper.',
     never: 'Changuito nunca te pide la clave ni la tarjeta.',
+    how: 'Cómo funciona el pago',
+    detail: 'detalle del precio',
+    quoteFirst: 'Confirmá tu código postal para ver cuánto pagás.',
     mode: '¿Cómo lo querés?',
     home: 'Envío a domicilio',
     pickup: 'Retiro en tienda',
