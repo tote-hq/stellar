@@ -1255,6 +1255,61 @@ button.card[aria-disabled='true'] { cursor: default; }
    the same three fields the checkout panel shows at the same size. */
 .modal-card { max-width: 460px; }
 
+/* The Coto pay dialog. Only the body scrolls. The amount and the pay button
+   are in the footer, outside the scroller, because at the end of it they fell
+   below the fold once the quote arrived and nothing said there was more. */
+.modal-pay { padding: 0; gap: 0; overflow: hidden; }
+/* On a phone the cookie notice sits on the footer. The shell is fixed, so its
+   stacking context traps the dialog under the notice whatever z-index it has.
+   The notice waits until the dialog closes; nothing is accepted meanwhile. */
+body:has(.modal-pay) .consent-banner { display: none; }
+.modal-pay .modal-head { padding: 14px 18px 6px; }
+.modal-pay-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.modal-pay-body > * { flex-shrink: 0; }
+.modal-pay-body p { margin: 0; font-size: 14px; line-height: 1.45; }
+.modal-pay-body .ck-screen-title { margin: 0; }
+.modal-pay-body fieldset { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; border: 1px solid var(--border); border-radius: 8px; }
+.modal-pay-body fieldset label { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; }
+.modal-pay-fields, .modal-pay-address { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+.modal-pay-address, .modal-pay-field.is-wide { grid-column: 1 / -1; }
+.modal-pay-field { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.modal-pay-field:only-child { grid-column: 1 / -1; }
+.modal-pay-field input {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 16px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--muted);
+  border-radius: 8px;
+}
+.modal-pay-more summary { cursor: pointer; font-size: 14px; padding: 4px 0; }
+.modal-pay-more ul { margin: 6px 0 0; padding-left: 20px; font-size: 14px; line-height: 1.45; }
+.modal-pay-foot {
+  flex: 0 0 auto;
+  border-top: 1px solid var(--border);
+  padding: 12px 18px max(14px, env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.modal-pay-foot p { margin: 0; font-size: 14px; }
+/* .btn-pay grows along a row. In this column that would be its height. */
+.modal-pay-foot .btn-pay { flex: 0 0 auto; width: 100%; }
+.modal-pay-total { display: flex; justify-content: space-between; gap: 12px; }
+.modal-pay-hint { color: var(--muted); }
+
 /* The checkout dialog. Wider than the payment one because it holds a frame,
    and the frame is a page someone else laid out: below ~700px tall it starts
    scrolling inside a box that is itself scrolling, which is why the height is

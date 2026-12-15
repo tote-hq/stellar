@@ -7,6 +7,7 @@ import { useState } from 'react';
 
 import { TurnProgressLine, UserBubble } from '../../../components/Chat';
 import { CheckoutModal } from '../../../components/CheckoutModal';
+import { CotoRealModal } from '../../../components/CotoRealModal';
 import { FaucetConfirm } from '../../../components/FaucetConfirm';
 import { PollarSpanish } from '../../../components/PollarSpanish';
 import { ReceiveModal } from '../../../components/ReceiveModal';
@@ -90,6 +91,7 @@ const CODE: AuthState = { step: 'entering_code' } as AuthState;
 export function Fixtures() {
   const [faucet, setFaucet] = useState<'empty' | 'full' | null>(null);
   const [checkout, setCheckout] = useState(false);
+  const [coto, setCoto] = useState<'city' | 'no-city' | null>(null);
   const [receive, setReceive] = useState<'ok' | 'needed' | null>(null);
 
   return (
@@ -171,6 +173,25 @@ export function Fixtures() {
           handoffUrl="https://diaonline.supermercadosdia.com.ar/checkout/?orderFormId=f0e1d2c3b4a5968778695a4b3c2d1e0f"
           onClose={() => setCheckout(false)}
           onPaid={() => setCheckout(false)}
+        />
+      ) : null}
+
+      {/* No wallet here, so it opens on the form. A quote needs the route mocked. */}
+      <div className="cart-actions">
+        <button type="button" className="btn btn-sm" data-testid="fixture-coto-pay" onClick={() => setCoto('city')}>
+          Pagar en Coto
+        </button>
+        <button type="button" className="btn btn-sm btn-ghost" data-testid="fixture-coto-pay-no-city" onClick={() => setCoto('no-city')}>
+          Pagar en Coto (sin ciudad)
+        </button>
+      </div>
+      {coto ? (
+        <CotoRealModal
+          cart={CHECKOUT_CART}
+          sessionId="11111111-1111-4111-8111-111111111111"
+          postalCode="1414"
+          city={coto === 'city' ? 'Ciudad de Buenos Aires' : undefined}
+          onClose={() => setCoto(null)}
         />
       ) : null}
 
