@@ -2,7 +2,7 @@
 
 import { use, useEffect, useRef, useState } from 'react';
 
-import { AdminHeader } from '../../../AdminHeader.tsx';
+import { AdminHeader, type ModeChip } from '../../../AdminHeader.tsx';
 import styles from '../../../admin.module.css';
 import {
   accountPageButton,
@@ -41,6 +41,7 @@ export default function AccountScreenPage({ params }: { params: Promise<{ id: st
   const [csrf, setCsrf] = useState('');
   const [account, setAccount] = useState<AccountView | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [modes, setModes] = useState<{ dia?: ModeChip; coto?: ModeChip }>();
   const [snap, setSnap] = useState<AccountSessionSnap>({ open: false, session: 'unknown', since: null });
   const [control, setControl] = useState<ControlSnap>({ control: null, phase: null });
   const [now, setNow] = useState(() => Date.now());
@@ -88,10 +89,14 @@ export default function AccountScreenPage({ params }: { params: Promise<{ id: st
       void (async () => {
         const res = await fetch('/api/admin/challenges', { cache: 'no-store' });
         if (!res.ok || gone) return;
-        const next = (await res.json()) as { accounts?: AccountView[] };
+        const next = (await res.json()) as {
+          accounts?: AccountView[];
+          modes?: { dia?: ModeChip; coto?: ModeChip };
+        };
         if (gone) return;
         const row = (next.accounts ?? []).find((item) => item.id === id) ?? null;
         setAccount(row);
+        setModes(next.modes);
         setLoaded(true);
         try {
           const sessionRes = await fetch(`/api/admin/accounts/${encodeURIComponent(id)}/session`, {
@@ -278,7 +283,7 @@ export default function AccountScreenPage({ params }: { params: Promise<{ id: st
 
   return (
     <main data-testid="account-screen-page" className={styles.page}>
-      <AdminHeader current="console" />
+      <AdminHeader current="console" modes={modes} loading={!loaded} />
       <div className={styles.pageHead}>
         <h1>{accountName(id)}</h1>
       </div>

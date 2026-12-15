@@ -124,6 +124,12 @@ describe('operator console copy', () => {
     assert.equal(withReason.includes('no_operator_account'), false);
     assert.equal(withReason.includes('operator'), false);
   });
+
+  it('AH-01 a missing mode does not read as off', async () => {
+    const { modeChipText } = await import('../admin/operator-console.ts');
+    assert.equal(modeChipText(undefined), 'sin datos');
+    assert.equal(modeChipText({ mode: 'off' }), 'apagado');
+  });
 });
 
 describe('Pedidos desk copy', () => {

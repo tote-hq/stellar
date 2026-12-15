@@ -71,6 +71,14 @@ test('OC-10 to OC-13 the console matches O3 on desktop and on a phone', async ({
   await page.screenshot({ path: 'test-results/operator-console/o3-phone.png' });
 });
 
+test('AH-02 the account page header shows the modes the server sent', async ({ page }) => {
+  installConsoleFixture(page, o3ConsoleBody());
+  await signIn(page);
+  await page.goto(`${ORIGIN}/console/accounts/coto-1`);
+  await expect(page.getByTestId('operator-mode-chip-coto')).toContainText('operador');
+  await expect(page.getByTestId('operator-mode-chip-dia')).toContainText('simulado');
+});
+
 test('OC-14 every console section has its empty sentence', async ({ page }) => {
   installConsoleFixture(page, emptyConsoleBody());
   await signIn(page);
