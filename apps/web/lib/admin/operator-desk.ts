@@ -187,7 +187,9 @@ export function orderRows(
  * Spanish mode word. A reason is appended as words. The raw mode and the
  * raw reason code never appear.
  */
-export function modeChipText(chip: { mode: string; reason?: string }): string {
+export function modeChipText(chip: { mode: string; reason?: string } | undefined): string {
+  // Not knowing the mode is not "apagado": that word says checkout is down.
+  if (!chip) return 'sin datos';
   const word = MODE_WORD[chip.mode] ?? 'otro';
   if (!chip.reason) return word;
   const reason = REASON_WORD[chip.reason];

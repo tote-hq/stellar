@@ -5,7 +5,7 @@ import { chainLabel, modeChipText, type ConsoleChain } from '../../lib/admin/ope
 
 type Place = 'pedidos' | 'console' | 'usdc';
 
-interface ModeChip {
+export interface ModeChip {
   mode: string;
   reason?: string;
 }
@@ -17,7 +17,7 @@ const LINKS: { place: Place; href: string; label: string }[] = [
 ];
 
 function Chip({ chain, chip }: { chain: ConsoleChain; chip?: ModeChip }) {
-  const text = modeChipText(chip ?? { mode: 'off' });
+  const text = modeChipText(chip);
   const [word, ...rest] = text.split(' · ');
   return (
     <span className={styles.modeChip} data-testid={`operator-mode-chip-${chain}`}>
