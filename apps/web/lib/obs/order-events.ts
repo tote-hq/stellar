@@ -53,6 +53,27 @@ function sql(): SqlLike | null {
   return db() as unknown as SqlLike;
 }
 
+/*
+ * A JSON string goes in as `::text::jsonb`, never as `::jsonb` alone. Postgres
+ * reports a bare `::jsonb` parameter as jsonb, and the driver then serializes
+ * the string a second time: the column holds a JSON string instead of an
+ * object, and `jsonb_to_recordset` refuses it.
+ */
+
+/** Rows written before that cast hold the object as a string. */
+function detailOf(value: unknown): ObsFields {
+  let detail = value;
+  if (typeof detail === 'string') {
+    try {
+      detail = JSON.parse(detail);
+    } catch {
+      return {};
+    }
+  }
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return {};
+  return cleanFields(detail as Record<string, unknown>);
+}
+
 const KIND = /^[a-z_]{1,40}$/;
 
 function kindOf(value: unknown): string | null {
@@ -74,7 +95,7 @@ export async function recordOrderEvent(
       memory().push({ orderId, source: 'web', seq: null, kind: name, at: Date.now(), detail: clean });
     } else {
       await run`insert into order_event (order_id, source, kind, detail)
-        values (${orderId}, 'web', ${name}, ${JSON.stringify(clean)}::jsonb)`;
+        values (${orderId}, 'web', ${name}, ${JSON.stringify(clean)}::text::jsonb)`;
     }
     obsLog('order', name, { ...clean, orderId });
   } catch (err) {
@@ -121,7 +142,7 @@ export async function ingestJobEvents(orderId: string, events: unknown): Promise
     }
     await run`insert into order_event (order_id, source, seq, kind, at, detail)
       select ${orderId}, 'sandbox', t.seq, t.kind, to_timestamp(t.at / 1000.0), t.detail
-      from jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) as t(seq integer, at bigint, kind text, detail jsonb)
+      from jsonb_to_recordset(${JSON.stringify(rows)}::text::jsonb) as t(seq integer, at bigint, kind text, detail jsonb)
       where t.seq > coalesce(
         (select max(seq) from order_event where order_id = ${orderId} and source = 'sandbox'), 0)
       on conflict (order_id, source, seq) do nothing`;
@@ -147,7 +168,7 @@ export async function listOrderEvents(orderId: string): Promise<OrderEvent[]> {
       seq: typeof row.seq === 'number' ? row.seq : null,
       kind: String(row.kind ?? ''),
       at: Number(row.at_ms ?? 0),
-      detail: cleanFields((row.detail ?? {}) as Record<string, unknown>),
+      detail: detailOf(row.detail),
     }));
   } catch (err) {
     obsLog('order', 'event_failed', { orderId, kind: 'list', reason: err instanceof Error ? err.name : 'select' });

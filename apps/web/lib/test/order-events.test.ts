@@ -87,6 +87,33 @@ describe('order events (#278)', () => {
     assert.equal(listed[1]!.source, 'sandbox');
   });
 
+  it('OE-01 both writes cast the JSON string through text, so the driver does not serialize it twice', async () => {
+    const { ingestJobEvents, recordOrderEvent, __setOrderEventSqlForTests } = await import('../obs/order-events.ts');
+    const { __setObsSinkForTests } = await import('../obs/log.ts');
+    __setObsSinkForTests(() => {});
+    const fake = fakeSql();
+    __setOrderEventSqlForTests(fake.run);
+    await recordOrderEvent(ORDER, 'quote', { chain: 'coto' });
+    await ingestJobEvents(ORDER, [{ seq: 1, at: 1000, kind: 'phase', phase: 'shop' }]);
+    assert.equal(fake.calls.length, 2);
+    for (const call of fake.calls) {
+      assert.match(call.text, /\?::text::jsonb/);
+      assert.doesNotMatch(call.text, /\?::jsonb/);
+    }
+  });
+
+  it('OE-02 a detail stored as a JSON string still reads as its fields', async () => {
+    const { listOrderEvents, __setOrderEventSqlForTests } = await import('../obs/order-events.ts');
+    const fake = fakeSql([
+      { source: 'web', seq: null, kind: 'quote', at_ms: 1, detail: '{"chain":"coto","street":"x"}' },
+      { source: 'web', seq: null, kind: 'quote', at_ms: 2, detail: 'not json' },
+      { source: 'web', seq: null, kind: 'quote', at_ms: 3, detail: null },
+    ]);
+    __setOrderEventSqlForTests(fake.run);
+    const listed = await listOrderEvents(ORDER);
+    assert.deepEqual(listed.map((row) => row.detail), [{ chain: 'coto' }, {}, {}]);
+  });
+
   it('events route refuses a request without an admin session', async () => {
     const { GET } = await import('../../app/api/admin/orders/[id]/events/route.ts');
     const res = await GET(new Request(`https://admin.changuito.me/api/admin/orders/${ORDER}/events`), {

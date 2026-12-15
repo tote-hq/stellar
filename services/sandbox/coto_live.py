@@ -29,7 +29,7 @@ from coto_api import (
     parse_delivery_options,
     selected_option,
 )
-from coto_cookies import restore_session_cookies, save_session_cookies
+from coto_cookies import restore_session_cookies, save_last_session, save_session_cookies
 from coto_caja import advance_to_cvv, caja_slot_ready, page_call, page_timeout
 from coto_fields import PICKUP_LABEL
 from coto_overlays import _normalize, clear_overlays
@@ -1335,11 +1335,29 @@ class LiveCotoDriver:
         return "rechazad" in text or "no se pudo cobrar" in text
 
 
+# A page stuck at the end of a job must not hold the account lock.
+_LAST_SESSION_TIMEOUT_S = 5.0
+
+
 def _safe_account(job) -> str:
     text = str((job or {}).get("account_id") or "").strip().lower()
     if _ACCOUNT_ID.fullmatch(text) is None:
         return ""
     return text
+
+
+async def _note_last_session(context, profile: str) -> None:
+    """One session read as the job ends, for the console. Never changes the job's result."""
+    try:
+        page = context.pages[0] if context.pages else None
+        if page is None or not _page_speaks_api(page):
+            return
+        session = await asyncio.wait_for(
+            api_session(page, log=lambda _line: None), _LAST_SESSION_TIMEOUT_S
+        )
+        save_last_session(profile, session, int(time.time() * 1000))
+    except Exception:
+        pass
 
 
 async def run_live(job, *, user: str, password: str, token: str, origin: str) -> dict:
@@ -1416,4 +1434,5 @@ async def run_live(job, *, user: str, password: str, token: str, origin: str) ->
             finally:
                 if context is not None:
                     await save_session_cookies(context, profile, int(time.time() * 1000))
+                    await _note_last_session(context, profile)
                 await close()

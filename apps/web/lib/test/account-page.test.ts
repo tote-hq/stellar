@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
 import {
-  accountPageBadge,
   accountPageButton,
   accountPageRows,
   viewerHeight,
@@ -25,7 +24,7 @@ describe('account page header', () => {
   it('names a free account without an order or a lock age', () => {
     const rows = accountPageRows({
       account: account({ id: 'coto-1', status: 'free' }),
-      session: 'out',
+      session: { open: true, session: 'out', since: 1 },
       now: 1_000_000,
       control: null,
     });
@@ -47,7 +46,7 @@ describe('account page header', () => {
         currentOrder: 'abcdef999',
         lockedAt: now - 5 * 60_000,
       }),
-      session: 'in',
+      session: { open: true, session: 'in', since: 1 },
       now,
       control: 'agent',
       phase: 'payment',
@@ -66,7 +65,7 @@ describe('account page header', () => {
         status: 'paused',
         pausedReason: 'unknown_outcome',
       }),
-      session: 'unknown',
+      session: { open: false, session: 'unknown', since: null },
       now: 1_000_000,
     });
     assert.equal(rows.find((row) => row.label === 'Cuenta')?.value, 'Día 2');
@@ -75,14 +74,6 @@ describe('account page header', () => {
     assert.equal(rows.find((row) => row.label === 'Pedido'), undefined);
     assert.equal(rows.find((row) => row.label === 'Lock'), undefined);
     assert.equal(rows.find((row) => row.label === 'Sesión')?.value, 'Sesión de Coto: desconocida');
-  });
-});
-
-describe('account page badge', () => {
-  it('names in, out, and unknown', () => {
-    assert.equal(accountPageBadge('in'), 'Sesión de Coto: iniciada');
-    assert.equal(accountPageBadge('out'), 'Sesión de Coto: no iniciada');
-    assert.equal(accountPageBadge('unknown'), 'Sesión de Coto: desconocida');
   });
 });
 

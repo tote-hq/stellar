@@ -18,7 +18,9 @@ an address, a card, an OTP code, an email, a street or a typed value.
    (`supabase/migrations/0016_order_event.sql`). Sandbox rows are pulled from
    the job on every status poll; ingesting the same job twice inserts nothing.
 3. **The logs.** Filter Workers Logs (`changuito-web`) and the Railway sandbox
-   logs by the order id. Every line written by this code is single-line JSON
+   logs by the order id. In Workers Logs, search for the id. In Railway, use
+   `@orderId:<orderId>`: Railway turns a JSON line into attributes and leaves
+   its message empty, so a plain text search finds nothing. Every line written by this code is single-line JSON
    with allowlisted keys only (`apps/web/lib/obs/log.ts`,
    `services/sandbox/obs.py`). The web sends the id to the sandbox in the
    `x-chg-trace` header, so the sandbox's lines carry it too.

@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { AdminHeader } from '../AdminHeader.tsx';
 import styles from '../admin.module.css';
 import {
-  accountSessionBadge,
+  accountSessionLine,
   accountSessionSnap,
   type AccountSessionSnap,
 } from '../../../lib/admin/account-screen.ts';
@@ -141,7 +141,7 @@ export default function OperatorConsole() {
         for (const row of rows) {
           if (!row) continue;
           const prev = current[row[0]];
-          if (prev && prev.open === row[1].open && prev.session === row[1].session && prev.since === row[1].since) continue;
+          if (prev && JSON.stringify(prev) === JSON.stringify(row[1])) continue;
           merged[row[0]] = row[1];
           changed = true;
         }
@@ -264,7 +264,7 @@ export default function OperatorConsole() {
                 </div>
                 <p className={styles.detail}>{accountDetail(account, now)}</p>
                 <p className={styles.detail} data-testid="admin-account-session">
-                  {accountSessionBadge(sessions[account.id]?.session ?? 'unknown')}
+                  {accountSessionLine(sessions[account.id], now)}
                 </p>
                 <a
                   className="btn"

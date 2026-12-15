@@ -2,7 +2,7 @@
  * Header, screen button, and viewer size for one operator account page.
  * Pure: the page paints these and does not send a price or a name of its own.
  */
-import { accountSessionBadge, type AccountScreenStatus, type CotoSession } from './account-screen.ts';
+import { accountSessionLine, type AccountScreenStatus, type AccountSessionSnap } from './account-screen.ts';
 import { controlView, type OperatorControl } from './control-view.ts';
 import { accountName, accountStatusWord, chainLabel, shortOrderId, type AccountView } from './operator-desk.ts';
 
@@ -32,11 +32,6 @@ export function accountPageButton(status: AccountScreenStatus, open: boolean): A
   return { label: 'Abrir pantalla', disabled: false };
 }
 
-/** Same three sentences as the console card: iniciada, no iniciada, desconocida. */
-export function accountPageBadge(session: CotoSession): string {
-  return accountSessionBadge(session);
-}
-
 /**
  * Rows the account page shows above the viewer.
  * A busy account names the order and how long the lock has been held.
@@ -44,7 +39,7 @@ export function accountPageBadge(session: CotoSession): string {
  */
 export function accountPageRows(input: {
   account: AccountView;
-  session: CotoSession;
+  session: AccountSessionSnap;
   now: number;
   control?: OperatorControl;
   phase?: string | null;
@@ -63,7 +58,7 @@ export function accountPageRows(input: {
     const minutes = account.lockedAt == null ? 0 : Math.max(0, Math.floor((now - account.lockedAt) / 60_000));
     rows.push({ label: 'Lock', value: `${minutes} min` });
   }
-  rows.push({ label: 'Sesión', value: accountPageBadge(input.session) });
+  rows.push({ label: 'Sesión', value: accountSessionLine(input.session, now) });
   rows.push({
     label: 'Control',
     value: controlView({ control: input.control ?? null, phase: input.phase }, false).badge,

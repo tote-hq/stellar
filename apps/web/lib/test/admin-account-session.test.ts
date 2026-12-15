@@ -160,11 +160,12 @@ describe('admin account session', () => {
     assert.equal(held?.pausedReason?.startsWith('account_screen:'), true);
     assert.equal(held?.pausedReason?.includes('unknown_outcome'), true);
 
-    nextBody = { open: false, session: 'in', since: 12 };
+    nextBody = { open: false, session: 'unknown', since: null, last: { session: 'in', at: 12, cookie: 'secret' } };
     const closedPaused = await DELETE(new Request(routeOf('coto-2'), { method: 'DELETE', headers }), {
       params: Promise.resolve({ id: 'coto-2' }),
     });
     assert.equal(closedPaused.status, 200);
+    assert.deepEqual(await closedPaused.json(), { open: false, session: 'unknown', since: null, last: { session: 'in', at: 12 } });
     const back = await poolApi.readAccount('coto-2');
     assert.equal(back?.status, 'paused');
     assert.equal(back?.pausedReason, 'unknown_outcome');

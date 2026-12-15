@@ -332,7 +332,11 @@ class AccountSessionTest(unittest.IsolatedAsyncioTestCase):
             closed = await close_session(self.account)
             await asyncio.wait_for(entered.wait(), 1)
             await waiter
-        self.assertEqual(closed, {"open": False, "session": "unknown", "since": None})
+        self.assertEqual(
+            closed,
+            {"open": False, "session": "unknown", "since": None,
+             "last": {"session": "in", "at": closed["last"]["at"]}},
+        )
         self.assertFalse(_account_lock(self.account).locked())
         self.assertTrue(self.launch.context.closed)
 
@@ -360,14 +364,13 @@ class AccountSessionTest(unittest.IsolatedAsyncioTestCase):
             await _pump(clock, 60)
             await _settle()
             closed = await session_state(self.account)
+            again = await close_session(self.account)
         self.assertEqual(closed["open"], False)
         self.assertFalse(_account_lock(self.account).locked())
         self.assertTrue(self.launch.context.closed)
         # close_session is idempotent once the timer has released the lock.
-        self.assertEqual(
-            await close_session(self.account),
-            {"open": False, "session": "unknown", "since": None},
-        )
+        self.assertEqual(again["session"], "unknown")
+        self.assertEqual(again["last"]["session"], "in")
 
     async def test_routes_need_auth(self):
         paths = [
@@ -474,6 +477,43 @@ class AccountSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("carried=1", line)
         self.assertNotIn(_COOKIE, line)
         self.assertNotIn("JSESSIONID", line)
+
+    async def test_ls_01_a_later_read_returns_the_state_seen_at_close(self):
+        from account_session import close_session, session_state
+
+        with _profile_env():
+            await self._open_inside()
+            self.assertNotIn("last", await session_state(self.account))
+            await close_session(self.account)
+            read = await session_state(self.account)
+        self.assertFalse(read["open"])
+        self.assertEqual(read["session"], "unknown")
+        self.assertEqual(read["last"]["session"], "in")
+        self.assertIsInstance(read["last"]["at"], int)
+        self.assertNotIn(_COOKIE, json.dumps(read))
+
+    async def test_ls_02_an_unknown_close_keeps_the_previous_state(self):
+        from account_session import close_session, session_state
+
+        with _profile_env():
+            self.box.value = _out_payload()
+            await self._open_inside()
+            await close_session(self.account)
+            before = (await session_state(self.account))["last"]
+            self.box.value = None
+            await self._open_inside()
+            await close_session(self.account)
+            after = (await session_state(self.account))["last"]
+        self.assertEqual(before["session"], "out")
+        self.assertEqual(after, before)
+
+    async def test_reading_an_account_does_not_create_its_profile(self):
+        from account_session import session_state
+
+        with _profile_env() as tmp:
+            read = await session_state(self.account)
+            self.assertEqual(os.listdir(tmp), [])
+        self.assertEqual(read, {"open": False, "session": "unknown", "since": None})
 
     async def test_close_saves_before_context_close(self):
         from unittest.mock import patch
