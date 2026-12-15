@@ -636,6 +636,24 @@ export async function sweepStale(now = Date.now()): Promise<string[]> {
   return freed;
 }
 
+/**
+ * Insert reported ids the table does not have yet, and nothing else. A row
+ * that exists keeps its status. The reported set in memory stays as it is: an
+ * instance that timed out names no ids, and a release promotes from that set.
+ */
+export async function registerReported(ids: readonly string[]): Promise<void> {
+  const sql = accountSql();
+  if (!sql) return;
+  for (const id of ids.filter(isAccountId)) {
+    const chain = chainOf(id);
+    if (!chain) continue;
+    await sql`
+      insert into operator_account (id, chain, status)
+      values (${id}, ${chain}, 'free')
+      on conflict (id) do nothing`;
+  }
+}
+
 /** Insert reported ids the table does not have yet, then mirror the rows. */
 export async function hydrateReported(ids: readonly string[]): Promise<void> {
   const clean = ids.filter(isAccountId);
@@ -648,14 +666,7 @@ export async function hydrateReported(ids: readonly string[]): Promise<void> {
   const pool = state();
   pool.engaged = true;
   pool.reported = new Set(clean);
-  for (const id of clean) {
-    const chain = chainOf(id);
-    if (!chain) continue;
-    await sql`
-      insert into operator_account (id, chain, status)
-      values (${id}, ${chain}, 'free')
-      on conflict (id) do nothing`;
-  }
+  await registerReported(clean);
   const rows = await sql`
     select id, chain, status, current_order, paused_reason, locked_at, spent_on, spent_centavos
       from operator_account`;
