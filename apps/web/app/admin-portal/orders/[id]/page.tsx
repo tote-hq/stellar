@@ -3,7 +3,7 @@
 import { use, useEffect, useRef, useState } from 'react';
 
 import styles from '../../admin.module.css';
-import { controlView, type OperatorControl } from '../../../../lib/admin/control-view.ts';
+import { controlResultNote, controlView, type OperatorControl } from '../../../../lib/admin/control-view.ts';
 import { applyViewerEvent, type ViewerPhase } from '../../../../lib/admin/loading.ts';
 import { replayLink, timelineRows, type TimelineEvent } from '../../../../lib/admin/order-timeline.ts';
 import { VIEWER_BLANK_NOTE, viewerConnectMessage, viewerFrameReady, viewerLoadNote, viewerReadyFromFrame } from '../../../../lib/admin/viewer-connect.ts';
@@ -73,11 +73,15 @@ const CONTROL_CSS = `
 }
 `;
 
-type ControlSnap = { control: OperatorControl; phase: string | null };
+type ControlSnap = { control: OperatorControl; phase: string | null; mine: boolean | null };
 
-function readControl(body: { control?: unknown; phase?: unknown }): ControlSnap {
+function readControl(body: { control?: unknown; phase?: unknown; mine?: unknown }): ControlSnap {
   const control = body.control === 'agent' || body.control === 'human' ? body.control : null;
-  return { control, phase: typeof body.phase === 'string' ? body.phase : null };
+  return {
+    control,
+    phase: typeof body.phase === 'string' ? body.phase : null,
+    mine: typeof body.mine === 'boolean' ? body.mine : null,
+  };
 }
 
 /** A little longer than the server's viewer fetch, so a slow sandbox still answers. */
@@ -96,8 +100,8 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
   const [error, setError] = useState<string | null>(null);
   const [screenNote, setScreenNote] = useState<string | null>(null);
   const [viewer, setViewer] = useState<ViewerPhase>('idle');
-  const [resumeNote, setResumeNote] = useState<string | null>(null);
-  const [controlSnap, setControlSnap] = useState<ControlSnap>({ control: null, phase: null });
+  const [controlNote, setControlNote] = useState<string | null>(null);
+  const [controlSnap, setControlSnap] = useState<ControlSnap>({ control: null, phase: null, mine: null });
   const [controlPending, setControlPending] = useState(false);
   const [timeline, setTimeline] = useState<{ events: TimelineEvent[]; replayUrl: string | null } | null>(null);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -177,7 +181,7 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
       void fetch(`/api/admin/orders/${id}/control`, { cache: 'no-store' })
         .then(async (res) => {
           if (!res.ok || gone) return;
-          const body = (await res.json()) as { control?: unknown; phase?: unknown };
+          const body = (await res.json()) as { control?: unknown; phase?: unknown; mine?: unknown };
           if (gone) return;
           setControlSnap(readControl(body));
         })
@@ -235,43 +239,28 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
       });
   }
 
-  function resumeWorker() {
-    setResumeNote(null);
-    void fetch(`/api/admin/orders/${id}/resume`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
-    })
-      .then(async (res) => {
-        if (!res.ok) return 'rejected';
-        const body = (await res.json()) as { result?: string };
-        return body.result === 'accepted' ? 'accepted' : 'rejected';
-      })
-      .then((result) => {
-        setResumeNote(result === 'accepted' ? 'Listo, el agente sigue.' : 'No había nada para continuar.');
-      })
-      .catch(() => {
-        setResumeNote('No había nada para continuar.');
-      });
-  }
-
   function sendControl(to: 'human' | 'agent') {
     setControlPending(true);
+    setControlNote(null);
     void fetch(`/api/admin/orders/${id}/control`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
       body: JSON.stringify({ to }),
     })
       .then(async (res) => {
-        if (!res.ok) return;
-        const body = (await res.json()) as { control?: unknown; phase?: unknown };
-        setControlSnap(readControl(body));
+        if (!res.ok) throw new Error('control');
+        const body = (await res.json()) as { result?: string; control?: unknown; phase?: unknown; mine?: unknown };
+        const accepted = body.result === 'accepted';
+        // A rejection from the route itself carries no state to paint.
+        if ('control' in body) setControlSnap(readControl(body));
+        setControlNote(controlResultNote(to, accepted ? 'accepted' : 'rejected'));
       })
+      .catch(() => setControlNote(controlResultNote(to, 'failed')))
       .finally(() => setControlPending(false));
   }
 
   const view = controlView(controlSnap, controlPending);
-  const take = view.buttons.find((button) => button.testId === 'admin-take-control');
-  const handBack = view.buttons.find((button) => button.testId === 'admin-hand-back');
+  const button = view.button;
 
   return (
     <main data-testid="admin-order" style={{ maxWidth: 40 * 16, margin: '2rem auto', fontFamily: 'system-ui, sans-serif' }}>
@@ -315,20 +304,7 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
         >
           Abrir la pantalla
         </button>
-        <button
-          type="button"
-          data-testid="admin-resume"
-          style={{ minHeight: 44, minWidth: 44 }}
-          onClick={resumeWorker}
-        >
-          Continuar
-        </button>
       </div>
-      {resumeNote ? (
-        <p role="status" data-testid="admin-resume-status">
-          {resumeNote}
-        </p>
-      ) : null}
       {viewer === 'opening' ? (
         <p role="status" data-testid="admin-viewer-loading" className={styles.loadingLine}>
           <span className={styles.spinner} aria-hidden="true" />
@@ -357,17 +333,22 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
           </p>
         ) : null}
         <div className="admin-control-actions">
-          {take ? (
-            <button type="button" data-testid="admin-take-control" disabled={!take.enabled} onClick={() => sendControl('human')}>
-              Tomar control
-            </button>
-          ) : null}
-          {handBack ? (
-            <button type="button" data-testid="admin-hand-back" disabled={!handBack.enabled} onClick={() => sendControl('agent')}>
-              Devolver al agente
+          {button ? (
+            <button
+              type="button"
+              data-testid={button.testId}
+              disabled={!button.enabled}
+              onClick={() => sendControl(button.testId === 'admin-take-control' ? 'human' : 'agent')}
+            >
+              {button.label}
             </button>
           ) : null}
         </div>
+        {controlNote ? (
+          <p role="status" data-testid="admin-control-result" className="admin-control-note">
+            {controlNote}
+          </p>
+        ) : null}
       </section>
       {src ? (
         <iframe

@@ -254,6 +254,25 @@ class PayGuardTest(unittest.TestCase):
         self.assertEqual(driver.presses, 1)
         self.assertNotEqual(out["result"]["payment"], "placed")
 
+    def test_oc_03_a_takeover_before_the_press_stops_it(self):
+        # tote-hq/changuito-tasks#285
+        from coto_control import request_takeover
+
+        for moment in ("prepare_payment", "read_totals"):
+            with self.subTest(moment=moment):
+                job = _job(mode="coto_real", status="running")
+                driver = GuardDriver(_totals(), orders={})
+                real = getattr(driver, moment)
+
+                async def taken(_real=real, _job=job):
+                    self.assertEqual(request_takeover(_job, "abcdef012345"), "accepted")
+                    return await _real()
+
+                setattr(driver, moment, taken)
+                out = _run(driver, job)
+                self.assertEqual(driver.presses, 0)
+                self.assertEqual(out["result"]["payment"], "unknown")
+
     def test_tg08_a_cleared_stop_with_no_order_is_unknown(self):
         driver = GuardDriver(_totals(), after="needs_human", orders={})
         out, _seen = self._cleared_by_resume(driver, _job())

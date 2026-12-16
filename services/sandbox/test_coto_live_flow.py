@@ -522,6 +522,10 @@ class CajaPage:
     async def goto(self, url, wait_until=None):
         self.gotos.append(url)
 
+    async def evaluate(self, _script):
+        chosen = [{"text": "1 pagos de 2474", "at": 0}]
+        return {"roots": 1, "selects": 1, "shown": True, "chosen": chosen, "summary": ""}
+
     def locator(self, selector):
         return _Node(self, selector)
 

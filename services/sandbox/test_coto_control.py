@@ -5,6 +5,7 @@ import unittest
 from coto_control import (
     control_state,
     control_view,
+    held_by_person,
     request_handback,
     request_takeover,
 )
@@ -130,20 +131,39 @@ class RequestHandbackTest(unittest.TestCase):
 
 
 class ControlViewTest(unittest.TestCase):
-    def test_exactly_control_phase_and_since(self):
+    def test_exactly_control_phase_since_and_holder(self):
         job = _job(phase="shop")
         view = control_view(job)
-        self.assertEqual(set(view), {"control", "phase", "since"})
+        self.assertEqual(set(view), {"control", "phase", "since", "holder"})
         self.assertEqual(view["control"], "agent")
         self.assertEqual(view["phase"], "shop")
         self.assertIsNone(view["since"])
 
         request_takeover(job, admin=None)
         view = control_view(job)
-        self.assertEqual(set(view), {"control", "phase", "since"})
+        self.assertEqual(set(view), {"control", "phase", "since", "holder"})
         self.assertEqual(view["control"], "human")
         self.assertEqual(view["phase"], "shop")
         self.assertEqual(view["since"], job["control_log"][-1]["at"])
+        self.assertIsNone(view["holder"])
+
+    def test_the_holder_is_the_admin_who_took_control_until_the_hand_back(self):
+        job = _job(phase="needs_human", challenge={"kind": "unknown"})
+        self.assertIsNone(control_view(job)["holder"])
+        self.assertFalse(held_by_person(job))
+        request_takeover(job, "abcdef012345")
+        self.assertEqual(control_view(job)["holder"], "abcdef012345")
+        self.assertTrue(held_by_person(job))
+        self.assertEqual(request_handback(job, "abcdef012345"), "accepted")
+        self.assertIsNone(control_view(job)["holder"])
+        self.assertFalse(held_by_person(job))
+
+    def test_oc_03_a_takeover_while_pay_is_pressed_is_rejected(self):
+        job = _job(phase="payment", pay_started=True)
+        self.assertEqual(request_takeover(job, "abcdef012345"), "rejected")
+        self.assertNotIn("takeover_requested", job)
+        job["phase"] = "needs_human"
+        self.assertEqual(request_takeover(job, "abcdef012345"), "accepted")
 
 
 if __name__ == "__main__":

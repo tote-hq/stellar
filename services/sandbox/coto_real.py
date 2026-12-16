@@ -17,6 +17,7 @@ import time
 from typing import Awaitable, Callable
 
 import alerts
+from coto_control import held_by_person, request_handback
 
 POLL_S = 1.0
 # How often a running phase looks for an operator takeover, and how long a
@@ -211,20 +212,9 @@ async def _relay_otp(job, challenge_id: str, code: str, *, now_ms: int) -> str:
     return "accepted"
 
 
-def request_resume(job) -> str:
-    """Ask the worker to look at the page again. Accepted or rejected, nothing else.
-
-    The worker reclassifies before it acts. This only arms that look.
-    """
-    if not isinstance(job, dict):
-        return "rejected"
-    if job.get("status") != "running" or job.get("phase") != "needs_human":
-        return "rejected"
-    challenge = job.get("challenge")
-    if not isinstance(challenge, dict) or challenge.get("kind") not in _RESUME_KINDS:
-        return "rejected"
-    job["resume_requested"] = True
-    return "accepted"
+def request_resume(job, admin=None) -> str:
+    """The hand-back under its older route name. One rule for both (#285)."""
+    return request_handback(job, admin)
 
 
 def _set_sealed(driver, sealed: bool) -> None:
@@ -483,6 +473,11 @@ async def _look(driver, where: str) -> dict:
     return {"waiting": True}
 
 
+async def _code_on_screen(driver) -> bool:
+    look = getattr(driver, "code_on_screen", None)
+    return await look() is True if look is not None else False
+
+
 async def _watch_bank(driver) -> dict:
     """Re-read a 3DS page. The live driver looks once and does not click."""
     observe = getattr(driver, "observe_bank", None)
@@ -526,7 +521,9 @@ async def _apply_resume(job, driver, where: str, phases, state: dict, now_ms) ->
     open_kind = state["kind"]
     _set_sealed(driver, False)
     new_kind = await _read_kind(driver)
-    if new_kind == open_kind:
+    # No page reads as "takeover", and a solved captcha leaves a plain page.
+    # One hand-back has to be enough for both (tote-hq/changuito-tasks#285).
+    if new_kind == open_kind or (new_kind == "unknown" and (open_kind == "takeover" or where != "payment")):
         looked = await _look(driver, where)
         ended = _terminal_look(job, where, phases, looked)
         if ended is not None:
@@ -540,6 +537,10 @@ async def _apply_resume(job, driver, where: str, phases, state: dict, now_ms) ->
     ended = _terminal_look(job, where, phases, looked)
     if ended is not None:
         return ended
+    if where == "checkout" and await _code_on_screen(driver):
+        # The person walked /caja to the card code. Payment opens the sealed stop.
+        _leave_challenge(job)
+        return {"cleared": True}
     await _switch_kind(job, driver, state, new_kind, now_ms())
     return None
 
@@ -725,6 +726,15 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
                     if new_kind != "bank_push":
                         await _switch_kind(job, driver, state, new_kind, now_ms())
                 continue
+            if held_by_person(job) and where != "payment":
+                # A page that looks finished is not a hand-back: the person may
+                # be in the middle of it (tote-hq/changuito-tasks#285). The card
+                # code is the exception. Payment seals the screen for it, and
+                # the robot does nothing more there.
+                if where == "checkout" and await _code_on_screen(driver):
+                    _leave_challenge(job)
+                    return _close({"cleared": True})
+                continue
             polled = await driver.poll(where)
             if polled.get("placed"):
                 _leave_challenge(job)
@@ -897,7 +907,7 @@ async def _guarded_payment(job, driver, phases, now_ms, sleep, log, token, origi
     job["phase"] = "payment"
     prepare = getattr(driver, "prepare_payment", None)
     while True:
-        prepared = await prepare() if prepare is not None else {"ok": True}
+        prepared = await _run_phase(job, prepare()) if prepare is not None else {"ok": True}
         if not isinstance(prepared, dict):
             prepared = {"ok": True}
         if prepared.get("fail"):
@@ -940,6 +950,14 @@ async def _guarded_payment(job, driver, phases, now_ms, sleep, log, token, origi
     # A live run with no journal must not press: a missing file would hide the charge.
     if journal is None:
         return _fail("payment", "journal_off", phases, "not_attempted")
+
+    # A person took control while the totals were read. Nothing awaits between
+    # this check and the press, and from pay_started on a takeover is rejected.
+    if job.pop("takeover_requested", False):
+        resumed = await _human(job, driver, "payment", phases, now_ms, sleep, log, token, origin)
+        if _payment_of(resumed) in ("placed", "declined"):
+            return resumed
+        return _unknown_result(phases, await _read_orders_once(driver))
 
     journal.start(job_id, str(job.get("order_id") or ""), now_ms())
     job["pay_started"] = True

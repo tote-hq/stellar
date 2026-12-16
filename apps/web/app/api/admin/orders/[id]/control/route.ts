@@ -15,6 +15,11 @@ function controlOf(value: unknown): 'agent' | 'human' | null {
   return value === 'agent' || value === 'human' ? value : null;
 }
 
+/** True for this admin, false for another one, null when nobody took control. */
+function mineOf(holder: unknown, hash: string): boolean | null {
+  return typeof holder === 'string' && holder ? holder === hash.slice(0, 12) : null;
+}
+
 /**
  * Who has the Coto operator browser, and the switch between the agent and a person.
  * The body is that state only, and never the job, the ticket, or a URL.
@@ -36,6 +41,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         control: controlOf(job.control),
         phase: job.phase ?? null,
         since: typeof job.since === 'number' ? job.since : null,
+        mine: mineOf(job.holder, admin.hash),
       },
       { headers: PRIVATE },
     );
@@ -65,8 +71,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
 
   try {
     const stamp = /^[0-9a-f]{12}$/.test(admin.hash.slice(0, 12)) ? admin.hash.slice(0, 12) : '';
-    const result = await setControl(rec.jobId, to, process.env, stamp);
-    return Response.json(result, { headers: PRIVATE });
+    const { holder, ...result } = await setControl(rec.jobId, to, process.env, stamp);
+    return Response.json({ ...result, mine: mineOf(holder, admin.hash) }, { headers: PRIVATE });
   } catch (err) {
     console.error('[admin/control]', err instanceof Error ? err.name : 'control');
     return rejected(503);

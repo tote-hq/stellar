@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { after, describe, it, mock } from 'node:test';
 
 import type { CheckoutRecord } from '../checkout/store.ts';
@@ -204,21 +203,5 @@ describe('admin order resume', () => {
     const { tokenHash } = await import('../admin/cookie.ts');
     assert.equal(called.searchParams.get('admin'), (await tokenHash('jti-resume-3')).slice(0, 12));
     __setAdminStoreForTests(null);
-  });
-
-  it('puts Continuar on the order page and on a screen challenge', () => {
-    const order = readFileSync(new URL('../../app/admin-portal/orders/[id]/page.tsx', import.meta.url), 'utf8');
-    const consolePage = readFileSync(new URL('../../app/admin-portal/console/page.tsx', import.meta.url), 'utf8');
-    assert.match(order, /data-testid="admin-resume"/);
-    assert.match(order, /Continuar/);
-    assert.match(order, /Listo, el agente sigue\./);
-    assert.match(order, /No había nada para continuar\./);
-    assert.match(order, /minHeight: 44/);
-    assert.match(consolePage, /data-testid="operator-challenge-resume"/);
-    assert.match(consolePage, /Continuar/);
-    assert.match(consolePage, /minHeight: 44/);
-    const openAt = consolePage.indexOf('Abrir navegador');
-    const resumeAt = consolePage.indexOf('operator-challenge-resume');
-    assert.ok(openAt >= 0 && resumeAt > openAt);
   });
 });

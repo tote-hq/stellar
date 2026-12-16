@@ -79,6 +79,7 @@ function job(): SandboxJob {
     phase: 'shop',
     control: 'agent',
     since: 1_700_000_000_000,
+    holder: 'abcdef012345',
     ticket: 'secret-ticket',
     viewerUrl: 'https://sandbox.test/viewer/?job=job-control',
     adminViewerUrl: 'https://sandbox.test/viewer/?job=job-control',
@@ -115,7 +116,7 @@ describe('admin order control', () => {
     assert.equal(res.headers.get('cache-control'), 'private, no-store');
   });
 
-  it('returns control, phase and since from the job and nothing else', async () => {
+  it('returns control, phase, since and whose control it is, and nothing else', async () => {
     const cookie = await session('jti-control-get');
     const { checkoutStore } = await import('../checkout/store.ts');
     await checkoutStore().set(record());
@@ -132,7 +133,8 @@ describe('admin order control', () => {
     assert.equal(text.includes('ticket'), false);
     assert.equal(text.includes('url'), false);
     assert.equal(text.includes('viewer'), false);
-    assert.deepEqual(JSON.parse(text), { control: 'agent', phase: 'shop', since: 1_700_000_000_000 });
+    assert.deepEqual(JSON.parse(text), { control: 'agent', phase: 'shop', since: 1_700_000_000_000, mine: false });
+    assert.equal(text.includes('abcdef012345'), false);
     assert.deepEqual(state.reads, [JOB]);
     const { __setAdminStoreForTests } = await import('../admin/store.ts');
     __setAdminStoreForTests(null);
@@ -183,6 +185,7 @@ describe('admin order control', () => {
       control: 'human',
       phase: 'needs_human',
       since: 1_700_000_000_042,
+      holder: (await (await import('../admin/cookie.ts')).tokenHash('jti-control-human')).slice(0, 12),
     };
     state.controlResult = result;
     state.controlError = null;
@@ -198,7 +201,8 @@ describe('admin order control', () => {
     );
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('cache-control'), 'private, no-store');
-    assert.deepEqual(await res.json(), result);
+    const { holder: _holder, ...shown } = result;
+    assert.deepEqual(await res.json(), { ...shown, mine: true });
     assert.equal(state.controls.length, 1);
     assert.equal(state.controls[0]?.jobId, JOB);
     assert.equal(state.controls[0]?.to, 'human');

@@ -115,6 +115,8 @@ export interface SandboxJob {
   control?: 'agent' | 'human' | null;
   /** Milliseconds of the last control change. Absent when the log is empty. */
   since?: number | null;
+  /** Stamp of the admin who took control. The admin route compares it and never returns it. */
+  holder?: string | null;
 }
 
 export interface SandboxItem {
@@ -645,6 +647,8 @@ export interface ControlResult {
   control: 'agent' | 'human' | null;
   phase: string | null;
   since: number | null;
+  /** Stamp of the admin who took control. The admin route compares it and never returns it. */
+  holder: string | null;
 }
 
 /**
@@ -675,9 +679,9 @@ export async function setControl(
     throw err instanceof Error ? err : new Error('sandbox control failed');
   }
   if (!res.ok) throw new Error(`sandbox answered ${res.status}`);
-  let body: { result?: unknown; control?: unknown; phase?: unknown; since?: unknown };
+  let body: { result?: unknown; control?: unknown; phase?: unknown; since?: unknown; holder?: unknown };
   try {
-    body = (await res.json()) as { result?: unknown; control?: unknown; phase?: unknown; since?: unknown };
+    body = (await res.json()) as typeof body;
   } catch {
     throw new Error('sandbox control failed');
   }
@@ -687,6 +691,7 @@ export async function setControl(
     control: body.control === 'agent' || body.control === 'human' ? body.control : null,
     phase: typeof body.phase === 'string' ? body.phase : null,
     since: typeof body.since === 'number' ? body.since : null,
+    holder: typeof body.holder === 'string' ? body.holder : null,
   };
 }
 

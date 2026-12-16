@@ -41,6 +41,10 @@ def request_takeover(job, admin=None) -> str:
     """
     if control_state(job) is None:
         return "rejected"
+    # Pay is being pressed. Stopping here would hide a charge, so the press
+    # ends first and the page says why (tote-hq/changuito-tasks#285).
+    if control_state(job) == "agent" and job.get("pay_started"):
+        return "rejected"
     if control_state(job) == "human":
         # Another admin takes the screen from the person who has it
         # (changuito-tasks#268). The agent is already stopped, so no flag:
@@ -60,7 +64,7 @@ def request_handback(job, admin=None) -> str:
     Accepted only while a person is waiting on a screen the agent can
     continue. ``otp`` and a phase the agent still owns are rejected.
     """
-    if not isinstance(job, dict) or job.get("phase") != "needs_human":
+    if not isinstance(job, dict) or job.get("phase") != "needs_human" or job.get("status") != "running":
         return "rejected"
     challenge = job.get("challenge")
     kind = challenge.get("kind") if isinstance(challenge, dict) else None
@@ -71,14 +75,25 @@ def request_handback(job, admin=None) -> str:
     return "accepted"
 
 
+def held_by_person(job) -> bool:
+    """True from Tomar control until the hand-back. The robot does not go on meanwhile.
+
+    A stop the robot opened by itself is not held: there it goes on alone as
+    soon as the page shows the problem solved.
+    """
+    log = job.get("control_log") if isinstance(job, dict) else None
+    return bool(isinstance(log, list) and log and isinstance(log[-1], dict) and log[-1].get("to") == "human")
+
+
 def control_view(job) -> dict:
-    """The three fields the admin badge is allowed to see."""
+    """The fields the admin badge needs. ``holder`` is the stamp of the admin who took control."""
     if not isinstance(job, dict):
-        return {"control": None, "phase": None, "since": None}
+        return {"control": None, "phase": None, "since": None, "holder": None}
     return {
         "control": control_state(job),
         "phase": job.get("phase"),
         "since": _since(job),
+        "holder": _claimant(job) if control_state(job) == "human" else None,
     }
 
 

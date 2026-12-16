@@ -1,6 +1,9 @@
 /**
  * Who drives the Coto operator browser, as the admin page should paint it.
  * Text names the state. Tone is extra and never the only signal.
+ *
+ * One button at a time, for the person reading it (tote-hq/changuito-tasks#285):
+ * two buttons, one of which changed nothing, left an operator guessing.
  */
 
 export type OperatorControl = 'agent' | 'human' | null;
@@ -15,56 +18,84 @@ export type ControlView = {
   badge: string;
   /** `null` is the idle tone. The badge text still names that state. */
   tone: 'agent' | 'human' | null;
-  buttons: ControlButton[];
+  button: ControlButton | null;
   note: string | null;
 };
 
 const CHANGING = 'Cambiando el control…';
-const WATCHERS = 'Pueden mirar varias personas. Solo quien tomó el control usa la pantalla.';
-const SHOPPER = 'El cliente tiene que responder en la app. No hace falta hacer nada acá.';
 
-function pair(take: boolean, handBack: boolean): ControlButton[] {
-  return [
-    { label: 'Tomar control', testId: 'admin-take-control', enabled: take },
-    { label: 'Devolver al agente', testId: 'admin-hand-back', enabled: handBack },
-  ];
+function take(enabled: boolean): ControlButton {
+  return { label: 'Tomar control', testId: 'admin-take-control', enabled };
 }
 
-/** `pending` disables both actions and asks the page to show the changing note. */
+function handBack(enabled: boolean): ControlButton {
+  return { label: 'Devolver al agente', testId: 'admin-hand-back', enabled };
+}
+
+/**
+ * `mine` is true when this admin took control, false when another one did, and
+ * null when nobody did: the robot stopped by itself. `pending` disables the
+ * button while a change is on its way.
+ */
 export function controlView(
-  state: { control: OperatorControl; phase?: string | null },
+  state: { control: OperatorControl; phase?: string | null; mine?: boolean | null },
   pending: boolean,
 ): ControlView {
-  const note = pending ? CHANGING : null;
+  const changing = pending ? CHANGING : null;
   if (state.control === 'agent') {
-    return {
-      badge: 'Controla: Agente',
-      tone: 'agent',
-      note,
-      buttons: pair(!pending, false),
-    };
+    return { badge: 'Controla: Agente', tone: 'agent', note: changing, button: take(!pending) };
+  }
+  if (state.control !== 'human') {
+    return { badge: 'Sin compra en curso', tone: null, note: changing, button: null };
   }
   // The sandbox reports `human` while the shopper answers too (the agent must
   // not drive), but the operator has nothing to do then (changuito-tasks#259).
-  if (state.control === 'human' && state.phase === 'needs_shopper') {
+  if (state.phase === 'needs_shopper') {
     return {
       badge: 'Espera al cliente',
       tone: null,
-      note: note ?? SHOPPER,
-      buttons: pair(false, false),
+      note: changing ?? 'El cliente tiene que responder en la app. No hace falta hacer nada acá.',
+      button: null,
     };
   }
-  if (state.control === 'human') {
-    // Several admins can watch one screen. Tomar control stays on in
-    // needs_human so another admin can take it from the one who has it;
-    // only the one who took it last can use the screen (changuito-tasks#268).
-    const open = state.phase === 'needs_human' && !pending;
+  if (state.phase !== 'needs_human') {
+    return { badge: 'Controla: Operador', tone: 'human', note: changing ?? 'El agente está frenando…', button: handBack(false) };
+  }
+  // Several admins can watch. Only the one who took control last uses the
+  // screen, and any other one can take it (changuito-tasks#268).
+  if (state.mine === false) {
     return {
-      badge: 'Controla: Operador',
+      badge: 'Controla: Otro operador',
       tone: 'human',
-      note: note ?? (state.phase === 'needs_human' ? WATCHERS : null),
-      buttons: pair(open, open),
+      note: changing ?? 'Podés mirar. Para usar la pantalla, tomá el control.',
+      button: take(!pending),
     };
   }
-  return { badge: 'Sin compra en curso', tone: null, note, buttons: [] };
+  if (state.mine === true) {
+    return {
+      badge: 'Tenés el control',
+      tone: 'human',
+      note: changing ?? 'El agente no hace nada hasta que se lo devuelvas.',
+      button: handBack(!pending),
+    };
+  }
+  return {
+    badge: 'El agente pidió ayuda',
+    tone: 'human',
+    note: changing ?? 'Resolvelo en la pantalla de Coto. Después devolvele el control.',
+    button: handBack(!pending),
+  };
+}
+
+/** What a press did. A rejected press has to say so: before, nothing showed. */
+export function controlResultNote(to: 'human' | 'agent', result: 'accepted' | 'rejected' | 'failed'): string {
+  if (result === 'failed') return 'No hubo respuesta. Probá de nuevo.';
+  if (to === 'human') {
+    return result === 'accepted'
+      ? 'Listo, tenés el control.'
+      : 'No se pudo tomar el control: el agente está pagando o la compra ya terminó.';
+  }
+  return result === 'accepted'
+    ? 'Listo, el agente sigue desde donde quedó la página. En el pago solo revisa si ya se hizo: no paga.'
+    : 'El agente todavía no puede seguir: falta un código o una aprobación, o la compra ya terminó.';
 }
