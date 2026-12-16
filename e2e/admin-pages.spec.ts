@@ -152,6 +152,38 @@ test('AP-12 Moneda de prueba stays inside 40rem and keeps the card order', async
   await page.screenshot({ path: 'test-results/admin-pages/usdc-desktop.png' });
 });
 
+test('PB-05 the Coto screen opens above the timeline, in view', async ({ page }) => {
+  const viewer = 'https://viewer.test/viewer/?job=job-1&part=screen';
+  await page.route('https://viewer.test/**', (route) =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: '<p>Coto</p>' }));
+  await page.route('**/api/admin/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const json = (body: unknown) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    if (path === '/api/admin/session') return json({ csrf: 'e2e-csrf' });
+    if (path.endsWith('/control')) return json({ control: 'human', phase: 'needs_human' });
+    if (path.endsWith('/viewer')) return json({ url: viewer, jobId: 'job-1', ticket: 'e2e-ticket' });
+    if (path.endsWith('/events')) {
+      return json({
+        replayUrl: null,
+        events: Array.from({ length: 30 }, (_, i) => ({
+          orderId: SAMPLE_ORDER, source: 'web', seq: null, kind: 'quote', at: Date.UTC(2026, 11, 15, 12, 0, i), detail: { chain: 'coto' },
+        })),
+      });
+    }
+    return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
+  });
+  await signIn(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto(`${ORIGIN}/orders/${SAMPLE_ORDER}`);
+  await expect(page.getByTestId('admin-timeline-row')).toHaveCount(30);
+  await page.getByTestId('admin-open-viewer').click();
+  const screen = page.getByTestId('admin-coto-viewer');
+  await expect(screen).toBeInViewport({ ratio: 0.95 });
+  const top = (await screen.boundingBox())!.y;
+  expect(top).toBeLessThan((await page.getByTestId('admin-order-timeline').boundingBox())!.y);
+});
+
 test('AP-13 the order page shows the timeline and the replay link', async ({ page }) => {
   const replay = 'https://us.posthog.com/project/12345/replay/0193b2a0-7c1e-7a3b-9f00-1234567890ab';
   const t0 = Date.UTC(2026, 11, 14, 12, 0, 0);

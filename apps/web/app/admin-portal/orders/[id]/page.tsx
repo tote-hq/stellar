@@ -160,6 +160,7 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
 
   useEffect(() => {
     if (!src) return;
+    frame.current?.scrollIntoView({ block: 'nearest' });
     const handle = window.setTimeout(() => {
       const note = viewerLoadNote(readyAt.current, srcSetAt.current, Date.now());
       if (note) {
@@ -214,6 +215,9 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
         if (src && src === body.url && live && pending.current === null) {
           const { origin, message } = viewerConnectMessage(body.url, body.jobId, body.ticket);
           live.postMessage(message, origin);
+          // This frame already said ready once, so no new message ends the wait.
+          setViewer((phase) => applyViewerEvent(phase, 'ready'));
+          frame.current?.scrollIntoView({ block: 'nearest' });
           return;
         }
         pending.current = next;
@@ -365,6 +369,17 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
           ) : null}
         </div>
       </section>
+      {src ? (
+        <iframe
+          ref={frame}
+          src={src}
+          title="Pantalla de Coto"
+          data-testid="admin-coto-viewer"
+          referrerPolicy="origin"
+          sandbox="allow-scripts allow-same-origin"
+          style={{ width: '100%', height: 'min(70dvh, 760px)', minHeight: 380, border: '1px solid #64748b' }}
+        />
+      ) : null}
       <section data-testid="admin-order-timeline" aria-label="Línea de tiempo" style={{ margin: '16px 0' }}>
         <h2 style={{ fontSize: '1.1rem' }}>Línea de tiempo</h2>
         {timeline?.replayUrl ? (
@@ -391,17 +406,6 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
           </ol>
         )}
       </section>
-      {src ? (
-        <iframe
-          ref={frame}
-          src={src}
-          title="Pantalla de Coto"
-          data-testid="admin-coto-viewer"
-          referrerPolicy="origin"
-          sandbox="allow-scripts allow-same-origin"
-          style={{ width: '100%', height: 'min(70dvh, 760px)', minHeight: 380, border: '1px solid #64748b' }}
-        />
-      ) : null}
     </main>
   );
 }

@@ -60,6 +60,12 @@ export async function askShopperFromJob(
   });
   if (!asked) return null;
   try {
+    // A row left by an earlier question would keep this one from being stored,
+    // and the answer would go out under the old field.
+    const pending = await adminStore().pendingPrompt(rec.orderId);
+    if (pending?.source === 'agent' && pending.fieldRef !== asked.fieldRef) {
+      await adminStore().cancelAgentPrompt(rec.orderId);
+    }
     await adminStore().notifyOnce('needs_shopper', rec.orderId, asked.label);
     await adminStore().openPrompt({
       orderId: rec.orderId,
@@ -74,11 +80,21 @@ export async function askShopperFromJob(
   return asked;
 }
 
-/** A pending question, including one an operator asked in another phase. */
+/**
+ * A pending operator question, in any phase. This runs only when the worker is
+ * not asking, so a pending worker question was already answered or dropped: a
+ * poll that read the job just before the answer can store it once more. It is
+ * never shown again, and it is cancelled once the worker moved on
+ * (tote-hq/changuito-tasks#284).
+ */
 export async function askShopperFromPending(rec: CheckoutRecord): Promise<ShopperPrompt | null> {
   try {
     const pending = await adminStore().pendingPrompt(rec.orderId);
     if (!pending) return null;
+    if (pending.source === 'agent') {
+      if (rec.phase !== 'needs_shopper') await adminStore().cancelAgentPrompt(rec.orderId);
+      return null;
+    }
     return shopperPrompt({
       label: pending.label,
       fieldRef: pending.fieldRef,

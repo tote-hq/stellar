@@ -67,6 +67,20 @@ class Button:
             self.page.finish_select()
 
 
+class LateButton(Button):
+    """Not on the page until somebody waits for it, like Coto's own app draws it."""
+
+    def __init__(self, page):
+        super().__init__(page, "Retiro en tienda")
+        self.shown = False
+
+    async def count(self):
+        return 1 if self.shown else 0
+
+    async def wait_for(self, state="visible", timeout=None):
+        self.shown = True
+
+
 class TextNode:
     def __init__(self, text):
         self.text = text
@@ -343,6 +357,53 @@ class CotoDeliveryTest(unittest.TestCase):
         self.assertEqual(out, {"needs_human": True, "reason": "pickup_control_missing"})
         self.assertNotIn("Retiro en tienda", page.clicks)
         self.assertNotIn("Guardar", page.clicks)
+
+    def test_pb_01_the_button_and_the_popover_drawn_late_still_choose_the_branch(self):
+        page = _new_branch_page(cards=[_BRANCH], buttons=[])
+        late = LateButton(page)
+        real = page.get_by_role
+
+        def get_by_role(role, name=None):
+            if role == "button" and name is not None and name.search("Retiro en tienda"):
+                return late
+            return real(role, name=name)
+
+        page.get_by_role = get_by_role
+        page.page_buttons = ["Guardar"]
+        driver = _driver(page)
+
+        async def clear(_order):
+            page.clicks.append("popup" if late.shown else "too early")
+            return {"cleared": []}
+
+        driver._clear_delivery_overlays = clear
+        out = asyncio.run(driver.delivery({"fulfillment": "pickup", "pickup_branch": _BRANCH}))
+        self.assertEqual(out, {"ok": True})
+        # The first clear is the options page. The one that counts follows the button.
+        self.assertEqual(page.clicks, ["too early", "popup", "Retiro en tienda", _BRANCH, "Guardar"])
+
+    def test_pb_01_a_click_the_popover_took_is_tried_again(self):
+        page = _new_branch_page(cards=[])
+        taken = []
+
+        class Covered(Button):
+            async def click(self):
+                taken.append(1)
+                if len(taken) == 2:
+                    self.page.branch_cards = [BranchCard(self.page, _BRANCH)]
+                self.page.clicks.append(self.label)
+
+        real = page.get_by_role
+
+        def get_by_role(role, name=None):
+            if role == "button" and name is not None and name.search("Retiro en tienda"):
+                return Covered(page, "Retiro en tienda")
+            return real(role, name=name)
+
+        page.get_by_role = get_by_role
+        out = _run(page, {"fulfillment": "pickup", "pickup_branch": _BRANCH})
+        self.assertEqual(out, {"ok": True})
+        self.assertEqual(len(taken), 2)
 
     def test_home_already_selected_is_ok(self):
         page = Page(delivery=_load("delivery_options_home.json"))
