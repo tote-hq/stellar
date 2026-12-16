@@ -558,6 +558,10 @@ async def answer(job_id: str, body: ShopperAnswer) -> dict:
     if not job or job.get("phase") != "needs_shopper" or body.field_ref != expected:
         raise HTTPException(409, "no pending question")
     job["shopper_answer"] = {"field_ref": body.field_ref, "value": body.value}
+    # The worker wakes up to a poll later. Until then the app must not read the
+    # question again and ask it twice (tote-hq/changuito-tasks#284).
+    job.pop("prompt", None)
+    job.pop("challenge", None)
     return {"ok": True}
 
 

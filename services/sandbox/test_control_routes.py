@@ -96,6 +96,22 @@ class ControlRouteTest(unittest.IsolatedAsyncioTestCase):
             self.server.app, method, path, headers=self._headers(token), body=body, query=query,
         )
 
+    async def test_pb_03_an_answered_question_leaves_the_job_before_the_worker_wakes(self):
+        job = self._job("needs_shopper")
+        job["prompt"] = {"label": "¿En qué sucursal retirás?", "fieldRef": "pickup_branch"}
+        job["challenge"] = {"kind": "question"}
+        body = self.server.ShopperAnswer(field_ref="pickup_branch", value="Sucursal (56)")
+        self.assertEqual(await self.server.answer(self.job_id, body), {"ok": True})
+        self.assertEqual(job["shopper_answer"], {"field_ref": "pickup_branch", "value": "Sucursal (56)"})
+        self.assertNotIn("prompt", job)
+        self.assertNotIn("challenge", job)
+        # A second send of the same question is refused, and the first answer stays.
+        from fastapi import HTTPException
+
+        with self.assertRaises(HTTPException) as caught:
+            await self.server.answer(self.job_id, body)
+        self.assertEqual(caught.exception.status_code, 409)
+
     async def test_takeover_on_a_running_coto_job_is_accepted_and_sets_the_flag(self):
         from coto_control import control_view
 

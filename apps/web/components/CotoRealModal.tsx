@@ -59,6 +59,7 @@ export function CotoRealModal({
   const [orderId, setOrderId] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<StatusView['prompt']>(null);
   const [promptAnswer, setPromptAnswer] = useState('');
+  const answering = useRef(false);
   // pending: header only. open: the locked order's question. fresh: a new checkout.
   // closed: resume-only, and the order is no longer open.
   const [resume, setResume] = useState<'pending' | 'open' | 'fresh' | 'closed'>('pending');
@@ -139,6 +140,33 @@ export function CotoRealModal({
       clearInterval(timer);
     };
   }, [lang, orderId, wallet.accessToken, wallet.address]);
+
+  async function sendAnswer() {
+    const answer = promptAnswer.trim();
+    if (!orderId || !answer || answering.current) return;
+    answering.current = true;
+    setError(null);
+    setErrorCode(null);
+    let saved = false;
+    try {
+      const res = await fetchAs({ address: wallet.address, sign: wallet.accessToken }, '/api/checkout/prompt', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ orderId, answer }),
+      });
+      saved = res.ok;
+    } catch {
+      saved = false;
+    }
+    answering.current = false;
+    // An answer that was not saved keeps the question and says so.
+    if (!saved) {
+      setError(copy.answerFailed);
+      return;
+    }
+    setPrompt(null);
+    setPromptAnswer('');
+  }
 
   async function usePostal() {
     const mine = ++quoteEpoch.current;
@@ -436,14 +464,7 @@ export function CotoRealModal({
             prompt={liveScreen.id === 'question' ? prompt ?? undefined : undefined}
             answer={promptAnswer}
             onAnswer={setPromptAnswer}
-            onSubmit={() => {
-              if (!orderId || !promptAnswer.trim()) return;
-              void fetchAs({ address: wallet.address, sign: wallet.accessToken }, '/api/checkout/prompt', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ orderId, answer: promptAnswer.trim() }),
-              }).then(() => setPrompt(null));
-            }}
+            onSubmit={() => void sendAnswer()}
           />
         ) : null}
         {prompt ? (
@@ -453,12 +474,7 @@ export function CotoRealModal({
             data-testid="checkout-prompt"
             onSubmit={(event) => {
               event.preventDefault();
-              if (!orderId || !promptAnswer.trim()) return;
-              void fetchAs({ address: wallet.address, sign: wallet.accessToken }, '/api/checkout/prompt', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ orderId, answer: promptAnswer.trim() }),
-              }).then(() => setPrompt(null));
+              void sendAnswer();
             }}
           >
             <p>{prompt.label}</p>
@@ -575,6 +591,7 @@ function modalCopy(lang: Lang) {
       lockCta: (amount: string) => (amount ? `Pay ${amount} and prepare the order` : 'Pay with USDC and prepare the order'),
       close: 'Close',
       failed: 'We could not quote that basket.',
+      answerFailed: 'We could not save your answer. Try again.',
       signIn: 'Sign in to pay.',
       pending: 'We received the wallet approval and we are still confirming the payment.',
       working: 'We are placing the Coto order.',
@@ -609,6 +626,7 @@ function modalCopy(lang: Lang) {
     lockCta: (amount: string) => (amount ? `Pagar ${amount} y preparar el pedido` : 'Pagar con USDC y preparar el pedido'),
     close: 'Cerrar',
     failed: 'No pudimos cotizar ese changuito.',
+    answerFailed: 'No pudimos guardar tu respuesta. Probá de nuevo.',
     signIn: 'Iniciá sesión para pagar.',
     pending: 'Recibimos la aprobación de tu billetera y todavía estamos confirmando el pago.',
     working: 'Estamos haciendo el pedido en Coto.',

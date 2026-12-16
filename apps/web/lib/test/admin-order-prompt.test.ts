@@ -61,7 +61,7 @@ interface PromptRow {
   fieldRef: string | null;
   options: PendingPrompt['options'];
   source: 'agent' | 'admin';
-  status: 'pending' | 'answered';
+  status: 'pending' | 'answered' | 'cancelled';
   answer?: string;
 }
 
@@ -143,6 +143,11 @@ const memoryAdmin: AdminStore = {
     row.status = 'answered';
     row.answer = answer;
     return true;
+  },
+  async cancelAgentPrompt(orderId) {
+    for (const row of prompts) {
+      if (row.orderId === orderId && row.status === 'pending' && row.source === 'agent') row.status = 'cancelled';
+    }
   },
   async notifyOnce(kind, orderId, body) {
     notes.push({ kind, orderId, body });
@@ -345,6 +350,39 @@ describe('admin question on the shopper order', () => {
     assert.equal(opens.at(-1)?.result, 'ok');
     assert.equal(opens.at(-1)?.source, 'agent');
     assertOrderIds();
+  });
+
+  // tote-hq/changuito-tasks#284
+  it('PB-03 an answered question is not asked again while the worker wakes up', async () => {
+    jobs.set(JOB_A, running(JOB_A, 'needs_shopper', { label: AGENT_LABEL, fieldRef: 'qty' }));
+    await poll(ORDER_A);
+    assert.equal((await shopperAnswer(ORDER_A, 'dos')).status, 200);
+    // The worker drops the question with the answer, before its next wake.
+    jobs.set(JOB_A, running(JOB_A, 'needs_shopper'));
+    const body = await (await poll(ORDER_A)).json();
+    assert.equal(body.prompt, undefined);
+    assert.equal(prompts.filter((row) => row.status === 'pending').length, 0);
+  });
+
+  it('PB-04 a worker question stored again by a late poll is cancelled, not shown', async () => {
+    await seed(ORDER_A, AGENT_LABEL, 'agent', 'qty');
+    jobs.set(JOB_A, running(JOB_A, 'needs_human'));
+    const body = await (await poll(ORDER_A)).json();
+    assert.equal(body.prompt, undefined);
+    assert.equal(prompts[0]?.status, 'cancelled');
+  });
+
+  it('PB-04 a new worker question replaces a leftover one, so its answer goes to its own field', async () => {
+    await seed(ORDER_A, AGENT_LABEL, 'agent', 'qty');
+    jobs.set(JOB_A, running(JOB_A, 'needs_shopper', {
+      label: '¿En qué sucursal retirás?',
+      fieldRef: 'pickup_branch',
+      options: [{ label: 'Sucursal HONDURAS (56)', value: 'Sucursal HONDURAS (56)' }],
+    }));
+    const body = await (await poll(ORDER_A)).json();
+    assert.equal(body.prompt.fieldRef, 'pickup_branch');
+    assert.equal((await shopperAnswer(ORDER_A, 'Sucursal HONDURAS (56)')).status, 200);
+    assert.deepEqual(answerRefs, ['pickup_branch']);
   });
 
   it('saves an operator answer without calling the sandbox', async () => {

@@ -81,6 +81,9 @@ const memoryAdmin: AdminStore = {
   async answerPrompt() {
     return false;
   },
+  async cancelAgentPrompt() {
+    return undefined;
+  },
   async notifyOnce() {
     return undefined;
   },

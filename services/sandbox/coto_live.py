@@ -52,6 +52,8 @@ _NEW_ADDRESS_URL = "https://www.coto.com.ar/agregar-domicilio"
 _SELECT = re.compile(r"^Seleccionar$", re.I)
 _PICKUP_BUTTON = re.compile(r"^Retiro en tienda$", re.I)
 _SAVE = re.compile(r"^Guardar$", re.I)
+# Coto's delivery pages are drawn by its app after `domcontentloaded`.
+_CONTROL_WAIT_MS = 15_000
 
 
 def _ars_centavos(raw: str) -> int | None:
@@ -724,6 +726,7 @@ class LiveCotoDriver:
         if saved is not None:
             name = str(saved.get("name") or "")
             if name:
+                await self._wait_address_cards()
                 # The location popover can cover the card. Coto also applies
                 # Seleccionar a moment after the click, so one read is too soon.
                 overlays = await self._clear_delivery_overlays(order)
@@ -765,14 +768,29 @@ class LiveCotoDriver:
 
     async def _add_pickup(self, order: dict, branch_id: str) -> dict:
         await self.page.goto(_NEW_ADDRESS_URL, wait_until="domcontentloaded")
-        overlays = await self._clear_delivery_overlays(order)
-        if overlays.get("needs_human"):
-            return overlays
-        if not await self._click_named(self.page, "button", _PICKUP_BUTTON):
+        # Coto's app draws the choices, then the address popover over them, a
+        # moment after the document. Reading once here stopped a real order
+        # with the button on screen (tote-hq/changuito-tasks#284).
+        if not await self._wait_named("button", _PICKUP_BUTTON):
             return {"needs_human": True, "reason": "pickup_control_missing"}
-        cards = await self._wait_branch_cards()
+        clicked = False
+        cards = None
+        # The popover can land after it was cleared and take the click.
+        for _try in range(2):
+            overlays = await self._clear_delivery_overlays(order)
+            if overlays.get("needs_human"):
+                return overlays
+            if not await self._click_named(self.page, "button", _PICKUP_BUTTON):
+                continue
+            clicked = True
+            cards = await self._wait_branch_cards()
+            if cards is not None:
+                break
+        if not clicked:
+            return {"needs_human": True, "reason": "pickup_control_missing"}
         if cards is None or not await self._click_branch_card(cards, branch_id):
             return {"needs_human": True, "reason": "no_branches"}
+        await self._wait_named("button", _SAVE)
         if not await self._click_named(self.page, "button", _SAVE):
             return {"needs_human": True, "reason": "save_missing"}
         await self._wait_opciones_url()
@@ -786,6 +804,7 @@ class LiveCotoDriver:
             return {"ok": True}
         street = match.get("street")
         number = match.get("number")
+        await self._wait_address_cards()
         overlays = await self._clear_delivery_overlays(order)
         if overlays.get("needs_human"):
             return overlays
@@ -891,6 +910,28 @@ class LiveCotoDriver:
             return True
         except Exception:
             return False
+
+    async def _wait_named(self, role: str, pattern) -> bool:
+        """True once the named control is visible. False after `_CONTROL_WAIT_MS`."""
+        try:
+            return await self._wait_shown(self.page.get_by_role(role, name=pattern))
+        except Exception:
+            return False
+
+    async def _wait_address_cards(self) -> bool:
+        """The saved addresses are drawn after the document, like the rest of the page."""
+        try:
+            return await self._wait_shown(self.page.locator("address-card"))
+        except Exception:
+            return False
+
+    async def _wait_shown(self, found) -> bool:
+        target = getattr(found, "first", found)
+        wait = getattr(target, "wait_for", None)
+        if not callable(wait):
+            return await found.count() > 0
+        await wait(state="visible", timeout=_CONTROL_WAIT_MS)
+        return True
 
     async def _wait_opciones_url(self) -> None:
         waiter = getattr(self.page, "wait_for_url", None)

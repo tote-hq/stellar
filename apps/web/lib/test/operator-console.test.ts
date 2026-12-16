@@ -67,6 +67,9 @@ const memoryAdmin: AdminStore = {
   async answerPrompt() {
     return false;
   },
+  async cancelAgentPrompt() {
+    return undefined;
+  },
   async notifyOnce(kind, orderId, body) {
     const unread = notes.some((note) => note.kind === kind && note.readAt === null && note.orderId === orderId);
     if (unread) return;

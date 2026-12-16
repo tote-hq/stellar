@@ -62,6 +62,8 @@ export interface AdminStore {
   }): Promise<'ok' | 'conflict'>;
   pendingPrompt(orderId: string): Promise<PendingPrompt | null>;
   answerPrompt(orderId: string, answer: string): Promise<boolean>;
+  /** Cancels a pending question the worker asked. An operator's question stays. */
+  cancelAgentPrompt(orderId: string): Promise<void>;
   notifyOnce(kind: string, orderId: string, body: string): Promise<void>;
 }
 
@@ -201,6 +203,13 @@ const postgresStore: AdminStore = {
        where order_id = ${orderId} and status = 'pending'
       returning id`;
     return rows.length > 0;
+  },
+  async cancelAgentPrompt(orderId) {
+    if (!hasDatabase()) return;
+    await db()`
+      update checkout_prompt
+         set status = 'cancelled'
+       where order_id = ${orderId} and status = 'pending' and source = 'agent'`;
   },
   async notifyOnce(kind, orderId, body) {
     if (!hasDatabase()) return;
