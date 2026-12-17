@@ -214,6 +214,46 @@ describe('operator pool', { concurrency: 1 }, () => {
     assert.equal(reset?.spentCentavos, 20);
   });
 
+  it('RU-01 release frees an account paused by this order and leaves any other pause', async () => {
+    const { release } = await import('../checkout/operator-pool.ts');
+    const order = 'order-ru-01';
+    const paused = { id: 'coto-1', status: 'paused' as const, currentOrder: order, lockedAt: 1 };
+    __seedOperatorAccountForTests(account({ ...paused, pausedReason: 'unknown_outcome' }));
+    await release('coto-1', 'another', 'placed', 50);
+    assert.equal((await readAccount('coto-1'))?.status, 'paused');
+    await Promise.all([release('coto-1', order, 'placed', 50), release('coto-1', order, 'placed', 50)]);
+    const row = await readAccount('coto-1');
+    assert.deepEqual([row?.status, row?.currentOrder, row?.pausedReason, row?.spentCentavos], ['free', null, null, 50]);
+
+    __seedOperatorAccountForTests(account({ ...paused, pausedReason: 'maintenance' }));
+    await release('coto-1', order, 'placed', 50);
+    assert.equal((await readAccount('coto-1'))?.pausedReason, 'maintenance');
+  });
+
+  it('RU-02 an unknown outcome only pauses the account that order is using', async () => {
+    const { pauseUnknown } = await import('../checkout/operator-pool.ts');
+    __seedOperatorAccountForTests(account({ id: 'coto-1', status: 'free' }));
+    await pauseUnknown('coto-1', 'order-ru-02');
+    assert.equal((await readAccount('coto-1'))?.status, 'free');
+    __seedOperatorAccountForTests(account({ id: 'coto-1', status: 'busy', currentOrder: 'another' }));
+    await pauseUnknown('coto-1', 'order-ru-02');
+    assert.equal((await readAccount('coto-1'))?.status, 'busy');
+    await pauseUnknown('coto-1', 'another');
+    assert.deepEqual([(await readAccount('coto-1'))?.status, (await readAccount('coto-1'))?.pausedReason], ['paused', 'unknown_outcome']);
+  });
+
+  it('RU-03 under an open account screen the account is free only once the screen closes', async () => {
+    const { previousScreen, release, screenReason } = await import('../checkout/operator-pool.ts');
+    const order = 'order-ru-03';
+    __seedOperatorAccountForTests(account({
+      id: 'coto-1', status: 'paused', currentOrder: order, pausedReason: screenReason('paused', 'unknown_outcome'),
+    }));
+    await release('coto-1', order, 'not_attempted');
+    const row = await readAccount('coto-1');
+    assert.deepEqual([row?.status, row?.currentOrder], ['paused', null]);
+    assert.deepEqual(previousScreen(row?.pausedReason ?? null), { status: 'free', pausedReason: null });
+  });
+
   it('OP-05 gives the freed account to the oldest queued order', async () => {
     const holder = 'order-holder';
     const first = 'order-first';

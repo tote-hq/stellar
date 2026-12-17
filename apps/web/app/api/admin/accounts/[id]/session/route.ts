@@ -1,9 +1,11 @@
 import { csrfOk, empty401, isAdmin, requireAdmin } from '../../../../../../lib/admin/guard.ts';
 import { db, hasDatabase } from '../../../../../../lib/db.ts';
 import {
+  ACCOUNT_SCREEN,
   pause,
+  previousScreen,
   readAccount,
-  type AccountStatus,
+  screenReason,
   type PoolAccount,
 } from '../../../../../../lib/checkout/operator-pool.ts';
 import {
@@ -19,16 +21,7 @@ export const dynamic = 'force-dynamic';
 
 const PRIVATE = { 'cache-control': 'private, no-store' };
 const ACCOUNT_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-/**
- * `pause` is the only pool write that does not require a busy order, and it
- * always sets `paused`. The previous status and pause reason ride in
- * `pausedReason` so DELETE can put them back. The prefix keeps a real pause
- * reason (for example `unknown_outcome`) from being shown as this screen.
- */
-const SCREEN = 'account_screen:';
 const BUSY_MESSAGE = 'La cuenta está ocupada.';
-
-const STATUSES = new Set<AccountStatus>(['free', 'busy', 'paused', 'off']);
 
 function json(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers: PRIVATE });
@@ -37,22 +30,6 @@ function json(body: unknown, status = 200): Response {
 function accountId(raw: string): string | null {
   const text = raw.trim().toLowerCase();
   return ACCOUNT_ID.test(text) ? text : null;
-}
-
-function screenReason(status: AccountStatus, pausedReason: string | null): string {
-  return SCREEN + JSON.stringify({ s: status, r: pausedReason });
-}
-
-function previousScreen(reason: string | null): { status: AccountStatus; pausedReason: string | null } | null {
-  if (!reason?.startsWith(SCREEN)) return null;
-  try {
-    const parsed = JSON.parse(reason.slice(SCREEN.length)) as { s?: unknown; r?: unknown };
-    if (typeof parsed.s !== 'string' || !STATUSES.has(parsed.s as AccountStatus)) return null;
-    if (parsed.r != null && typeof parsed.r !== 'string') return null;
-    return { status: parsed.s as AccountStatus, pausedReason: parsed.r ?? null };
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -82,7 +59,7 @@ async function persistRow(row: PoolAccount): Promise<void> {
 async function pauseForScreen(id: string): Promise<void> {
   const row = await readAccount(id);
   if (!row) return;
-  if (row.pausedReason?.startsWith(SCREEN)) return;
+  if (row.pausedReason?.startsWith(ACCOUNT_SCREEN)) return;
   await pause(id, screenReason(row.status, row.pausedReason));
 }
 

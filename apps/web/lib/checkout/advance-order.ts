@@ -20,14 +20,15 @@ import { canonicalReceipt } from '../order.ts';
 import { advanceQueuedOperator, applyOperatorRelease } from './coto-real-start.ts';
 import { cotoRealRecord } from './coto-guard.ts';
 import { COTO_REAL_WAIT, cotoRealOutcome, cotoShopperBody, shopperCopy, shopperPrompt, shopperStatus, statusLeak, type ShopperPrompt } from './coto-real.ts';
-import { readOrder, refundOrder, settleOrder } from './escrow-server.ts';
+import { readOrder, refundOrder, settleOrder, type OrderAccount } from './escrow-server.ts';
 import { refundReason } from './failure.ts';
 import { manualStatus, recordManualEvent, resolveManualFee, sandboxRequest } from './manual-server.ts';
 import { validManualEvent } from './manual-policy.ts';
 import { recoverOpenAttempt } from './open-recovery.ts';
-import { finishFromRecord, logOperatorRelease, pause, queuePosition, readAccount, releaseAllowed, sweepStale } from './operator-pool.ts';
+import { accountHold, finishFromRecord, logOperatorRelease, pauseUnknown, queuePosition, readAccount, releaseAllowed, sweepStale } from './operator-pool.ts';
 import { checkoutAlert, operatorUnknownAlert, resolverFailureCode, resolverLogLine } from './resolver-alert.ts';
 import { readJob } from './sandbox.ts';
+import { noteStoreOrder } from './store-order-claim.ts';
 import { checkoutStore, type CheckoutRecord } from './store.ts';
 import { ingestJobEvents, recordOrderEvent } from '../obs/order-events.ts';
 import { noteClosed, noteJobEnd } from '../obs/lifecycle.ts';
@@ -102,10 +103,10 @@ function queuedOperator(rec: CheckoutRecord): boolean {
 
 /**
  * Release an account from a record that already names the outcome.
- * A row that is not busy with this order is left alone, so a second poll is safe.
+ * A row this order no longer holds is left alone, so a second poll is safe.
  * `kind` is omitted on the path that already finished from the job.
  */
-async function releaseRecorded(
+export async function releaseRecorded(
   rec: CheckoutRecord,
   finish: { outcome: string; charged: number },
   kind: 'from_record' | 'order_closed' | null,
@@ -113,7 +114,7 @@ async function releaseRecorded(
   const accountId = rec.operatorAccountId;
   if (!accountId) return;
   const before = await readAccount(accountId);
-  if (!before || before.status !== 'busy' || before.currentOrder !== rec.orderId) return;
+  if (!before || !accountHold(before, rec.orderId)) return;
   const caps = checkoutConfig(await getConfig(), process.env);
   const daily = rec.retailer === 'dia' ? caps.caps.dia.daily_centavos : caps.caps.coto.daily_centavos;
   await applyOperatorRelease(accountId, rec.orderId, finish.outcome, finish.charged, { dailyCentavos: daily });
@@ -130,6 +131,94 @@ async function noteAlert(rec: CheckoutRecord): Promise<void> {
   if (rec.alertLogged === alert) return;
   rec.alertLogged = alert;
   console.error('[checkout/status]', JSON.stringify(resolverLogLine('checkout_alert', rec.orderId, alert, rec.closeFailures)));
+}
+
+/**
+ * Close the escrow one way and release the account. The status poll and an
+ * operator who resolves an unknown payment both end here.
+ *
+ * The chain is read first and decides: an order that is already closed is
+ * recorded as it closed, whatever `finished` asked for. `onClosed` sees the
+ * record once its outcome is known and before it is stored, so a close that
+ * fails leaves nothing of the decision behind.
+ */
+export async function closeOrder(
+  rec: CheckoutRecord,
+  finished: 'settle' | 'refund',
+  opts: {
+    order: OrderAccount | null;
+    operatorFinish: { outcome: string; charged: number } | null;
+    storeOrderId?: string;
+    onClosed?: (rec: CheckoutRecord) => void;
+  },
+): Promise<Response> {
+  const { orderId } = rec;
+  const { operatorFinish } = opts;
+  const store = checkoutStore();
+  closing.add(orderId);
+  try {
+    const order = opts.order ?? await readOrder(orderId);
+    if (!order) throw new Error('order account missing');
+    if (order.status === 'open') {
+      if (finished === 'settle') {
+        const sold = { ...rec, storeOrderId: opts.storeOrderId ?? rec.storeOrderId };
+        const receipt =
+          canonicalReceipt({
+            orderId,
+            buyer: order.buyer,
+            basketHash: order.basketHash,
+            amountUnits: order.amount.toString(),
+            settledAt: new Date().toISOString(),
+          }).replace('basis|buyer-confirmed', receiptBasis(sold)) +
+          `job|${rec.jobId}\norderform|${rec.storeOrderForm ?? ''}\nstore-order|${sold.storeOrderId ?? ''}\n`;
+        // basketHash comes from the on-chain order, never from a re-quoted cart.
+        rec.closeSig = await settleOrder(order, createHash('sha256').update(receipt).digest());
+      } else {
+        rec.closeSig = await refundOrder(order);
+      }
+      rec.outcome = finished === 'settle' ? 'settled' : 'refunded';
+    } else {
+      rec.outcome = order.status === 'settled' ? 'settled' : 'refunded';
+    }
+    opts.onClosed?.(rec);
+    await noteClosed(rec);
+    await store.set(rec);
+    await noteStoreOrder(rec);
+    const finish = operatorFinish ?? finishFromRecord(rec);
+    if (finish) await releaseRecorded(rec, finish, operatorFinish ? null : 'from_record');
+    return reply(rec, rec.outcome === 'settled' ? 'done' : 'refunded');
+  } catch (err) {
+    let closed: Awaited<ReturnType<typeof readOrder>> = null;
+    try {
+      closed = await readOrder(orderId);
+    } catch (readErr) {
+      console.error('[checkout/status] escrow', readErr instanceof Error ? readErr.name : 'read');
+    }
+    // OrderClosed (#5) from a racing poll: the escrow is already closed. That is
+    // not a close failure, and the account still has to leave this order.
+    if (closed && closed.status !== 'open') {
+      rec.outcome = closed.status === 'settled' ? 'settled' : 'refunded';
+      opts.onClosed?.(rec);
+      await noteClosed(rec);
+      await store.set(rec);
+      await noteStoreOrder(rec);
+      const finish = operatorFinish ?? finishFromRecord(rec);
+      if (finish) await releaseRecorded(rec, finish, 'order_closed');
+      return reply(rec, rec.outcome === 'settled' ? 'done' : 'refunded');
+    }
+    rec.closeFailures = (rec.closeFailures ?? 0) + 1;
+    logResolverCloseFailed(orderId, err, rec.closeFailures);
+    await recordOrderEvent(orderId, 'close_attempt', {
+      outcome: finished,
+      reason: resolverFailureCode(err),
+      count: rec.closeFailures,
+    });
+    await noteAlert(rec);
+    await store.set(rec);
+    return reply(rec, 'shopping');
+  } finally {
+    closing.delete(orderId);
+  }
 }
 
 /** Move `rec` forward. The caller has already checked the buyer. */
@@ -230,7 +319,7 @@ export async function advanceOrder(rec: CheckoutRecord): Promise<Response> {
           rec.payment = 'unknown';
           if (rec.operatorAccountId) {
             try {
-              await pause(rec.operatorAccountId, 'unknown_outcome');
+              await pauseUnknown(rec.operatorAccountId, rec.orderId);
             } catch (err) {
               console.error('[checkout/status] pause', err instanceof Error ? err.name : 'pause');
             }
@@ -279,7 +368,7 @@ export async function advanceOrder(rec: CheckoutRecord): Promise<Response> {
         if (rec.payment === 'unknown') {
           if (rec.operatorAccountId) {
             try {
-              await pause(rec.operatorAccountId, 'unknown_outcome');
+              await pauseUnknown(rec.operatorAccountId, rec.orderId);
             } catch (err) {
               console.error('[checkout/status] pause', err instanceof Error ? err.name : 'pause');
             }
@@ -374,63 +463,5 @@ export async function advanceOrder(rec: CheckoutRecord): Promise<Response> {
     }
   }
 
-  closing.add(orderId);
-  try {
-    order = order ?? await readOrder(orderId);
-    if (!order) throw new Error('order account missing');
-    if (order.status === 'open') {
-      if (finished === 'settle') {
-        const receipt =
-          canonicalReceipt({
-            orderId,
-            buyer: order.buyer,
-            basketHash: order.basketHash,
-            amountUnits: order.amount.toString(),
-            settledAt: new Date().toISOString(),
-          }).replace('basis|buyer-confirmed', receiptBasis(rec)) +
-          `job|${rec.jobId}\norderform|${rec.storeOrderForm ?? ''}\nstore-order|${rec.storeOrderId ?? ''}\n`;
-        // basketHash comes from the on-chain order, never from a re-quoted cart.
-        rec.closeSig = await settleOrder(order, createHash('sha256').update(receipt).digest());
-      } else {
-        rec.closeSig = await refundOrder(order);
-      }
-      rec.outcome = finished === 'settle' ? 'settled' : 'refunded';
-    } else {
-      rec.outcome = order.status === 'settled' ? 'settled' : 'refunded';
-    }
-    await noteClosed(rec);
-    await store.set(rec);
-    const finish = operatorFinish ?? finishFromRecord(rec);
-    if (finish) await releaseRecorded(rec, finish, operatorFinish ? null : 'from_record');
-    return reply(rec, rec.outcome === 'settled' ? 'done' : 'refunded');
-  } catch (err) {
-    let closed: Awaited<ReturnType<typeof readOrder>> = null;
-    try {
-      closed = await readOrder(orderId);
-    } catch (readErr) {
-      console.error('[checkout/status] escrow', readErr instanceof Error ? readErr.name : 'read');
-    }
-    // OrderClosed (#5) from a racing poll: the escrow is already closed. That is
-    // not a close failure, and the account still has to leave this order.
-    if (closed && closed.status !== 'open') {
-      rec.outcome = closed.status === 'settled' ? 'settled' : 'refunded';
-      await noteClosed(rec);
-      await store.set(rec);
-      const finish = operatorFinish ?? finishFromRecord(rec);
-      if (finish) await releaseRecorded(rec, finish, 'order_closed');
-      return reply(rec, rec.outcome === 'settled' ? 'done' : 'refunded');
-    }
-    rec.closeFailures = (rec.closeFailures ?? 0) + 1;
-    logResolverCloseFailed(orderId, err, rec.closeFailures);
-    await recordOrderEvent(orderId, 'close_attempt', {
-      outcome: finished,
-      reason: resolverFailureCode(err),
-      count: rec.closeFailures,
-    });
-    await noteAlert(rec);
-    await store.set(rec);
-    return reply(rec, 'shopping');
-  } finally {
-    closing.delete(orderId);
-  }
+  return closeOrder(rec, finished, { order, operatorFinish });
 }

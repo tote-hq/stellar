@@ -54,6 +54,30 @@ export async function kvSet(key: string, value: unknown, ttlSeconds: number): Pr
   sweep('kv');
 }
 
+/**
+ * Take `key` for `value`, unless it is live with another value. One statement,
+ * so of two callers with different values exactly one gets true. Taking it
+ * again with the same value is true and renews it.
+ */
+export async function kvClaim(key: string, value: string, ttlSeconds: number): Promise<boolean> {
+  const sql = db();
+  const rows = await sql`
+    insert into kv (key, value, expires_at)
+    values (${key}, ${sql.json(value)}, now() + make_interval(secs => ${ttlSeconds}))
+    on conflict (key) do update
+       set value      = excluded.value,
+           expires_at = excluded.expires_at
+     where kv.expires_at <= now() or kv.value = excluded.value
+    returning key`;
+  return Boolean(rows[0]);
+}
+
+/** Give `key` back, only while it still holds `value`. */
+export async function kvRelease(key: string, value: string): Promise<void> {
+  const sql = db();
+  await sql`delete from kv where key = ${key} and value = ${sql.json(value)}`;
+}
+
 /** The live count under `key`, or 0. */
 export async function quotaGet(key: string): Promise<number> {
   const rows = await db()`select n from quota where key = ${key} and expires_at > now()`;

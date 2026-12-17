@@ -98,6 +98,47 @@ export function logOperatorRelease(kind: 'from_record' | 'order_closed' | 'stale
   console.error(`[operator-pool] release=${kind} account=${accountId} order=${orderId.slice(0, 8)}`);
 }
 
+const UNKNOWN_OUTCOME = 'unknown_outcome';
+
+/**
+ * Opening the account screen pauses the account. The status and reason it had
+ * before ride in `pausedReason`, so closing the screen can put them back.
+ */
+export const ACCOUNT_SCREEN = 'account_screen:';
+
+export function screenReason(status: AccountStatus, pausedReason: string | null): string {
+  return ACCOUNT_SCREEN + JSON.stringify({ s: status, r: pausedReason });
+}
+
+export function previousScreen(reason: string | null): { status: AccountStatus; pausedReason: string | null } | null {
+  if (!reason?.startsWith(ACCOUNT_SCREEN)) return null;
+  try {
+    const parsed = JSON.parse(reason.slice(ACCOUNT_SCREEN.length)) as { s?: unknown; r?: unknown };
+    if (typeof parsed.s !== 'string' || !['free', 'busy', 'paused', 'off'].includes(parsed.s)) return null;
+    if (parsed.r != null && typeof parsed.r !== 'string') return null;
+    return { status: parsed.s as AccountStatus, pausedReason: parsed.r ?? null };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * How this order still holds the account: buying, paused because its outcome
+ * was unknown, or that same pause under an open account screen. Null when it
+ * does not, or when the account was paused for another reason.
+ */
+export function accountHold(
+  row: Pick<PoolAccount, 'status' | 'currentOrder' | 'pausedReason'>,
+  orderId: string,
+): 'busy' | 'paused' | 'screen' | null {
+  if (row.currentOrder !== orderId) return null;
+  if (row.status === 'busy') return 'busy';
+  if (row.status !== 'paused') return null;
+  if (row.pausedReason === UNKNOWN_OUTCOME) return 'paused';
+  const before = previousScreen(row.pausedReason);
+  return before?.status === 'paused' && before.pausedReason === UNKNOWN_OUTCOME ? 'screen' : null;
+}
+
 const g = globalThis as { __chgOperatorPool?: PoolState };
 let testSql: Sql | null = null;
 let reportedHook: (() => Promise<readonly string[]>) | null = null;
@@ -297,6 +338,41 @@ async function saveRow(row: PoolAccount): Promise<void> {
   const pool = state();
   if (pool.accounts.has(row.id) || !sql) pool.accounts.set(row.id, { ...row });
   else pool.accounts.set(row.id, { ...row });
+}
+
+/**
+ * Write `next` only while the row is still held as `before` says. False when
+ * another release or claim got there first: that row is not ours to write.
+ */
+async function saveHeld(before: PoolAccount, next: PoolAccount): Promise<boolean> {
+  const sql = accountSql();
+  const pool = state();
+  if (sql) {
+    const lockedAt = next.lockedAt == null ? null : new Date(next.lockedAt);
+    const rows = await sql`
+      update operator_account
+         set status = ${next.status},
+             current_order = ${next.currentOrder},
+             paused_reason = ${next.pausedReason},
+             locked_at = ${lockedAt},
+             spent_on = ${next.spentOn},
+             spent_centavos = ${next.spentCentavos},
+             updated_at = now()
+       where id = ${before.id}
+         and current_order = ${before.currentOrder}
+         and status = ${before.status}
+         and paused_reason is not distinct from ${before.pausedReason}
+      returning id`;
+    if (!rows[0]) return false;
+  } else {
+    const now = pool.accounts.get(before.id);
+    if (
+      !now || now.currentOrder !== before.currentOrder
+      || now.status !== before.status || now.pausedReason !== before.pausedReason
+    ) return false;
+  }
+  pool.accounts.set(next.id, { ...next });
+  return true;
 }
 
 async function hasFree(chain: OperatorChain, reportedIds: readonly string[]): Promise<boolean> {
@@ -561,9 +637,9 @@ export async function release(
   if (outcome === 'unknown') return { refundOrderIds: [], promoted: null };
   const now = opts?.now ?? Date.now();
   const row = await readRow(id);
-  if (!row || row.currentOrder !== orderId || row.status !== 'busy') {
-    return { refundOrderIds: [], promoted: null };
-  }
+  const hold = row ? accountHold(row, orderId) : null;
+  if (!row || !hold) return { refundOrderIds: [], promoted: null };
+  const before = { ...row };
   if (outcome === 'placed') {
     const day = spendDay(now);
     if (row.spentOn !== day) {
@@ -573,10 +649,12 @@ export async function release(
       row.spentCentavos += chargedCentavos;
     }
   }
-  row.status = 'free';
+  // An open account screen still holds the profile: the account is free once it closes.
+  row.status = hold === 'screen' ? 'paused' : 'free';
+  row.pausedReason = hold === 'screen' ? screenReason('free', null) : null;
   row.currentOrder = null;
   row.lockedAt = null;
-  await saveRow(row);
+  if (!(await saveHeld(before, row))) return { refundOrderIds: [], promoted: null };
   const reported = opts?.reportedIds ?? [...state().reported];
   return queueLock(async () => {
     await loadQueue();
@@ -590,6 +668,17 @@ export async function pause(id: string, reason: string): Promise<void> {
   row.status = 'paused';
   row.pausedReason = reason;
   await saveRow(row);
+}
+
+/**
+ * Pause the account this order is using because nobody can tell whether it
+ * paid. Only while the order still has it: a late status poll must not pause
+ * an account that was already resolved and may be buying something else.
+ */
+export async function pauseUnknown(id: string, orderId: string): Promise<void> {
+  const row = await readRow(id);
+  if (!row || row.status !== 'busy' || row.currentOrder !== orderId) return;
+  await saveHeld(row, { ...row, status: 'paused', pausedReason: UNKNOWN_OUTCOME });
 }
 
 export async function queuePosition(chain: OperatorChain, orderId: string): Promise<number | null> {

@@ -122,16 +122,24 @@ export interface CheckoutRecord {
   resultMessage?: string;
   /** The unknown-outcome operator alert has already been logged for this order. */
   unknownAlerted?: boolean;
+  /** An operator closed this order from the admin after an unknown payment. Never copied onto the shopper JSON. */
+  operatorResolved?: boolean;
   /** #278: the timeline already has this order's job_end / closed row. */
   obsJobEnd?: boolean;
   obsClosed?: boolean;
 }
 
 const TTL_SECONDS = 60 * 60 * 24;
+/** Held until a person checks the store, so it outlives a weekend. */
+const UNKNOWN_TTL_SECONDS = TTL_SECONDS * 30;
+
+export function recordTtlSeconds(rec: Pick<CheckoutRecord, 'payment' | 'outcome'>): number {
+  return rec.payment === 'unknown' && !rec.outcome ? UNKNOWN_TTL_SECONDS : TTL_SECONDS;
+}
 const KEY = (orderId: string) => `checkout:${orderId}`;
 const BUYER_KEY = (buyer: string) => `checkout-buyer:${buyer}`;
 
-/** A stored outcome, close signature and error stay when the write has none. */
+/** A stored outcome, and the fields that describe it, stay when the write has none. */
 function preserveTerminal(stored: CheckoutRecord | undefined, incoming: CheckoutRecord): CheckoutRecord {
   if (!stored?.outcome || incoming.outcome) return incoming;
   return {
@@ -139,6 +147,10 @@ function preserveTerminal(stored: CheckoutRecord | undefined, incoming: Checkout
     outcome: stored.outcome,
     closeSig: stored.closeSig,
     error: stored.error,
+    payment: stored.payment,
+    storeOrderId: stored.storeOrderId,
+    resultCode: stored.resultCode,
+    operatorResolved: stored.operatorResolved,
   };
 }
 
@@ -229,7 +241,7 @@ function postgresStore(): Store {
       const sql = db();
       await sql`
         insert into kv (key, value, expires_at)
-        values (${KEY(rec.orderId)}, ${sql.json(rec as never)}, now() + make_interval(secs => ${TTL_SECONDS}))
+        values (${KEY(rec.orderId)}, ${sql.json(rec as never)}, now() + make_interval(secs => ${recordTtlSeconds(rec)}))
         on conflict (key) do update
            set value = case
              when jsonb_typeof(kv.value->'outcome') = 'string'
@@ -237,7 +249,11 @@ function postgresStore(): Store {
              then excluded.value || jsonb_build_object(
                'outcome', kv.value->'outcome',
                'closeSig', kv.value->'closeSig',
-               'error', kv.value->'error')
+               'error', kv.value->'error',
+               'payment', kv.value->'payment',
+               'storeOrderId', kv.value->'storeOrderId',
+               'resultCode', kv.value->'resultCode',
+               'operatorResolved', kv.value->'operatorResolved')
              else excluded.value
            end,
                expires_at = excluded.expires_at`;

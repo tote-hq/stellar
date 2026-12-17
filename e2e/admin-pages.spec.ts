@@ -259,6 +259,83 @@ test('MF-07 the order page guides a manual finish and shows how the check went',
   expect(sent).toEqual([{ orderNumber: '12345678' }, { orderNumber: '12345678' }]);
 });
 
+async function resolvePage(page: Page, escrow: string | null, results: string[]): Promise<unknown[]> {
+  const sent: unknown[] = [];
+  await page.route('**/api/admin/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const json = (body: unknown) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    if (path === '/api/admin/session') return json({ csrf: 'e2e-csrf' });
+    if (path.endsWith('/resolve')) {
+      if (route.request().method() === 'GET') return json({ escrow });
+      expect(route.request().headers()['x-csrf-token']).toBe('e2e-csrf');
+      sent.push(route.request().postDataJSON());
+      return json({ result: results[sent.length - 1] });
+    }
+    if (path.endsWith('/control')) return json({ control: null, phase: 'payment', mine: null });
+    if (path.endsWith('/events')) return json({ replayUrl: null, events: [] });
+    return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
+  });
+  await signIn(page);
+  await page.goto(`${ORIGIN}/orders/${SAMPLE_ORDER}`);
+  return sent;
+}
+
+test('RU-18 RU-19 a purchase that exists needs a second press, and a refusal keeps the number', async ({ page }) => {
+  const sent = await resolvePage(page, 'open', ['used', 'settled']);
+  const box = page.getByRole('region', { name: 'Resolver el pedido' });
+  const note = page.getByTestId('admin-resolve-note');
+  await box.getByRole('button', { name: 'La compra existe' }).click();
+  await expect(note).toContainText('solo números');
+  await box.getByLabel('Número del pedido que encontraste').fill('87.654.321');
+  await box.getByRole('button', { name: 'La compra existe' }).click();
+  await expect(box).toContainText('Número de pedido: 87654321');
+  await page.screenshot({ path: 'test-results/admin-pages/resolve-confirm.png' });
+  await box.getByRole('button', { name: 'Volver' }).click();
+  expect(sent).toEqual([]);
+  await box.getByRole('button', { name: 'La compra existe' }).click();
+  await page.getByTestId('admin-resolve-confirm').click();
+  await expect(note).toContainText('ya es de otra compra');
+  await expect(box.getByLabel('Número del pedido que encontraste')).toHaveValue('87.654.321');
+  await box.getByRole('button', { name: 'La compra existe' }).click();
+  await page.getByTestId('admin-resolve-confirm').click();
+  await expect(note).toContainText('quedó cobrado');
+  await expect(box.getByRole('button')).toHaveCount(0);
+  expect(sent).toEqual(Array(2).fill({ outcome: 'placed', orderNumber: '87654321' }));
+});
+
+test('RU-18 no purchase needs a second press and refunds, also on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const sent = await resolvePage(page, 'open', ['refunded']);
+  const box = page.getByRole('region', { name: 'Resolver el pedido' });
+  await page.screenshot({ path: 'test-results/admin-pages/resolve-phone.png', fullPage: true });
+  await box.getByRole('button', { name: 'No hubo compra' }).click();
+  await expect(box).toContainText('devolverle el depósito');
+  expect(sent).toEqual([]);
+  expect((await page.getByTestId('admin-resolve-confirm').boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
+  await page.getByTestId('admin-resolve-confirm').click();
+  await expect(page.getByTestId('admin-resolve-note')).toContainText('volvió al cliente');
+  expect(sent).toEqual([{ outcome: 'not_placed' }]);
+});
+
+test('RU-20 a closed escrow has one button, and an order that is not held has none', async ({ page }) => {
+  const sent = await resolvePage(page, 'refunded', ['refunded']);
+  const box = page.getByRole('region', { name: 'Resolver el pedido' });
+  await expect(box.getByRole('button')).toHaveText(['Cerrar el pedido']);
+  await box.getByRole('button').click();
+  await page.getByTestId('admin-resolve-confirm').click();
+  await expect(page.getByTestId('admin-resolve-note')).toContainText('volvió al cliente');
+  expect(sent).toEqual([{ outcome: 'closed' }]);
+
+  await page.unrouteAll();
+  const loaded = page.waitForResponse((res) => res.url().endsWith('/resolve'));
+  await resolvePage(page, null, []);
+  await loaded;
+  await expect(page.getByTestId('admin-order')).toBeVisible();
+  await expect(box).toHaveCount(0);
+});
+
 test('AP-13 the order page shows the timeline and the replay link', async ({ page }) => {
   const replay = 'https://us.posthog.com/project/12345/replay/0193b2a0-7c1e-7a3b-9f00-1234567890ab';
   const t0 = Date.UTC(2026, 11, 14, 12, 0, 0);

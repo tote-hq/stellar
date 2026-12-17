@@ -3,6 +3,7 @@
 import { use, useEffect, useRef, useState } from 'react';
 
 import styles from '../../admin.module.css';
+import { ResolveOrder } from './ResolveOrder.tsx';
 import { controlResultNote, controlView, type OperatorControl } from '../../../../lib/admin/control-view.ts';
 import { applyViewerEvent, type ViewerPhase } from '../../../../lib/admin/loading.ts';
 import { cleanOrderNumber, finishNote, pesos, stepHelp } from '../../../../lib/admin/manual-finish.ts';
@@ -437,6 +438,7 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
           </p>
         </section>
       ) : null}
+      <ResolveOrder id={id} csrf={csrf} />
       {src ? (
         <iframe
           ref={frame}
