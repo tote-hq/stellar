@@ -612,6 +612,27 @@ async function promote(chain: OperatorChain, reportedIds: readonly string[], now
   }
 }
 
+/** Null when the order no longer holds the account. Reads again when another write lands first. */
+async function letGo(id: string, orderId: string, charged: number | null, now: number): Promise<PoolAccount | null> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const row = await readRow(id);
+    const hold = row ? accountHold(row, orderId) : null;
+    if (!row || !hold) return null;
+    const day = spendDay(now);
+    const next: PoolAccount = {
+      ...row,
+      // An open account screen still holds the profile: the account is free once it closes.
+      status: hold === 'screen' ? 'paused' : 'free',
+      pausedReason: hold === 'screen' ? screenReason('free', null) : null,
+      currentOrder: null,
+      lockedAt: null,
+      ...(charged === null ? {} : { spentOn: day, spentCentavos: spentOnDay(row, day) + charged }),
+    };
+    if (await saveHeld(row, next)) return next;
+  }
+  throw new Error('account row kept changing');
+}
+
 export async function release(
   id: string,
   orderId: string,
@@ -621,25 +642,8 @@ export async function release(
 ): Promise<ReleaseResult> {
   if (outcome === 'unknown') return { refundOrderIds: [], promoted: null };
   const now = opts?.now ?? Date.now();
-  const row = await readRow(id);
-  const hold = row ? accountHold(row, orderId) : null;
-  if (!row || !hold) return { refundOrderIds: [], promoted: null };
-  const before = { ...row };
-  if (outcome === 'placed') {
-    const day = spendDay(now);
-    if (row.spentOn !== day) {
-      row.spentOn = day;
-      row.spentCentavos = chargedCentavos;
-    } else {
-      row.spentCentavos += chargedCentavos;
-    }
-  }
-  // An open account screen still holds the profile: the account is free once it closes.
-  row.status = hold === 'screen' ? 'paused' : 'free';
-  row.pausedReason = hold === 'screen' ? screenReason('free', null) : null;
-  row.currentOrder = null;
-  row.lockedAt = null;
-  if (!(await saveHeld(before, row))) return { refundOrderIds: [], promoted: null };
+  const row = await letGo(id, orderId, outcome === 'placed' ? chargedCentavos : null, now);
+  if (!row) return { refundOrderIds: [], promoted: null };
   const reported = opts?.reportedIds ?? [...state().reported];
   return queueLock(async () => {
     await loadQueue();

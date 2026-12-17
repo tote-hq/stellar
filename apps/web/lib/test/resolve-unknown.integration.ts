@@ -92,6 +92,20 @@ describe('resolve against Postgres', { concurrency: 1 }, () => {
     assert.equal((await readAccount('coto-1'))?.currentOrder, OTHER);
   });
 
+  it('a release that loses to the screen closing tries again', async () => {
+    const screen = screenReason('paused', 'unknown_outcome');
+    await seed('paused', screen);
+    // Holds the row until the release has read it and is waiting to write.
+    const closing = sql.begin(async (tx) => {
+      await tx`update operator_account set paused_reason = 'unknown_outcome' where id = 'coto-1'`;
+      await delay(150);
+    });
+    await delay(50);
+    await Promise.all([closing, release('coto-1', ORDER, 'placed', 50)]);
+    const row = await readAccount('coto-1');
+    assert.deepEqual([row?.status, row?.currentOrder, row?.spentCentavos], ['free', null, 50]);
+  });
+
   it('pauses only the account that order is using', async () => {
     await seed('busy', null, OTHER);
     await pauseUnknown('coto-1', ORDER);
