@@ -1,9 +1,10 @@
 import { csrfOk, empty401, isAdmin, requireAdmin } from '../../../../../../lib/admin/guard.ts';
-import { db, hasDatabase } from '../../../../../../lib/db.ts';
 import {
-  pause,
+  ACCOUNT_SCREEN,
+  previousScreen,
   readAccount,
-  type AccountStatus,
+  saveHeld,
+  screenReason,
   type PoolAccount,
 } from '../../../../../../lib/checkout/operator-pool.ts';
 import {
@@ -19,16 +20,7 @@ export const dynamic = 'force-dynamic';
 
 const PRIVATE = { 'cache-control': 'private, no-store' };
 const ACCOUNT_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-/**
- * `pause` is the only pool write that does not require a busy order, and it
- * always sets `paused`. The previous status and pause reason ride in
- * `pausedReason` so DELETE can put them back. The prefix keeps a real pause
- * reason (for example `unknown_outcome`) from being shown as this screen.
- */
-const SCREEN = 'account_screen:';
 const BUSY_MESSAGE = 'La cuenta está ocupada.';
-
-const STATUSES = new Set<AccountStatus>(['free', 'busy', 'paused', 'off']);
 
 function json(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers: PRIVATE });
@@ -39,60 +31,26 @@ function accountId(raw: string): string | null {
   return ACCOUNT_ID.test(text) ? text : null;
 }
 
-function screenReason(status: AccountStatus, pausedReason: string | null): string {
-  return SCREEN + JSON.stringify({ s: status, r: pausedReason });
-}
-
-function previousScreen(reason: string | null): { status: AccountStatus; pausedReason: string | null } | null {
-  if (!reason?.startsWith(SCREEN)) return null;
-  try {
-    const parsed = JSON.parse(reason.slice(SCREEN.length)) as { s?: unknown; r?: unknown };
-    if (typeof parsed.s !== 'string' || !STATUSES.has(parsed.s as AccountStatus)) return null;
-    if (parsed.r != null && typeof parsed.r !== 'string') return null;
-    return { status: parsed.s as AccountStatus, pausedReason: parsed.r ?? null };
-  } catch {
-    return null;
+/** Another write can land between the read and ours. Read again instead of writing over it. */
+async function changeRow(id: string, next: (row: PoolAccount) => PoolAccount | null): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const row = await readAccount(id);
+    const want = row ? next(row) : null;
+    if (!row || !want || (await saveHeld(row, want))) return;
   }
+  throw new Error('account row kept changing');
 }
 
-/**
- * `saveRow` is private to the pool. DELETE has to write the previous status
- * into Postgres and into the same isolate cache `pause` just updated, or the
- * account stays unassignable in one of the two places.
- */
-async function persistRow(row: PoolAccount): Promise<void> {
-  if (hasDatabase()) {
-    const sql = db();
-    const lockedAt = row.lockedAt == null ? null : new Date(row.lockedAt);
-    await sql`
-      update operator_account
-         set status = ${row.status},
-             current_order = ${row.currentOrder},
-             paused_reason = ${row.pausedReason},
-             locked_at = ${lockedAt},
-             spent_on = ${row.spentOn},
-             spent_centavos = ${row.spentCentavos},
-             updated_at = now()
-       where id = ${row.id}`;
-  }
-  const pool = (globalThis as { __chgOperatorPool?: { accounts: Map<string, PoolAccount> } }).__chgOperatorPool;
-  pool?.accounts.set(row.id, { ...row });
-}
+const pauseForScreen = (id: string) => changeRow(id, (row) => (
+  row.pausedReason?.startsWith(ACCOUNT_SCREEN)
+    ? null
+    : { ...row, status: 'paused', pausedReason: screenReason(row.status, row.pausedReason) }
+));
 
-async function pauseForScreen(id: string): Promise<void> {
-  const row = await readAccount(id);
-  if (!row) return;
-  if (row.pausedReason?.startsWith(SCREEN)) return;
-  await pause(id, screenReason(row.status, row.pausedReason));
-}
-
-async function restoreFromScreen(id: string): Promise<void> {
-  const row = await readAccount(id);
-  if (!row || row.status !== 'paused') return;
-  const previous = previousScreen(row.pausedReason);
-  if (!previous) return;
-  await persistRow({ ...row, status: previous.status, pausedReason: previous.pausedReason });
-}
+const restoreFromScreen = (id: string) => changeRow(id, (row) => {
+  const previous = row.status === 'paused' ? previousScreen(row.pausedReason) : null;
+  return previous && { ...row, status: previous.status, pausedReason: previous.pausedReason };
+});
 
 function fromSandbox(result: AccountSessionResult): Response | AccountSessionView {
   if (!result.ok) {

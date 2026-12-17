@@ -203,7 +203,7 @@ The mapping into the escrow lives in `app/api/checkout/status/route.ts`:
 |---|---|
 | `running` / `queued` | report the phase; keep polling |
 | `done` + `payment: "placed"` | **settle**; job id, `orderFormId` and Día's order number go into the receipt hash (`basis|sandbox-order-placed`) |
-| `payment: "unknown"` | neither settle nor refund; the operator account is paused and the operator is alerted once |
+| `payment: "unknown"` | neither settle nor refund; the operator account is paused and the operator is alerted once. The record lives 30 days. An operator closes a Coto order by hand on `/orders/<orderId>` in the admin, as bought (with the store order number) or not bought, and that frees the account |
 | `done` with any other `payment` (declined, not attempted, error), or `failed` | **refund**, with a reason the modal shows |
 | 404 (worker restarted, and this job never pressed Pay) | treated as `failed` → **refund** |
 | network error / other non-2xx | not a verdict; keep polling (the buyer can self-refund after the 1h deadline) |
