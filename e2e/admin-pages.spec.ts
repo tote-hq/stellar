@@ -219,6 +219,46 @@ test('OC-07 the order page has one control button and shows what a press did', a
   await expect(page.getByTestId('admin-control-result')).toContainText('todavía no puede seguir');
 });
 
+test('MF-07 the order page guides a manual finish and shows how the check went', async ({ page }) => {
+  let finish: string | null = null;
+  const sent: unknown[] = [];
+  await page.route('**/api/admin/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const json = (body: unknown) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    if (path === '/api/admin/session') return json({ csrf: 'e2e-csrf' });
+    if (path.endsWith('/finish')) {
+      sent.push(route.request().postDataJSON());
+      finish = sent.length === 1 ? 'not_found' : 'placed';
+      return json({ result: 'accepted' });
+    }
+    if (path.endsWith('/control')) {
+      return finish === 'placed'
+        ? json({ control: null, phase: 'placed', mine: null, step: 'checkout', finish, limitCentavos: 347400 })
+        : json({ control: 'human', phase: 'needs_human', mine: true, step: 'checkout', finish, limitCentavos: 347400 });
+    }
+    if (path.endsWith('/events')) return json({ replayUrl: null, events: [] });
+    return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
+  });
+  await signIn(page);
+  await page.goto(`${ORIGIN}/orders/${SAMPLE_ORDER}`);
+  const box = page.getByRole('region', { name: 'Terminar a mano' });
+  await expect(box.getByRole('heading', { level: 2 })).toHaveText('El robot se frenó en: Pasar por la caja');
+  await expect(box).toContainText('No pagues más de $');
+  const note = page.getByTestId('admin-finish-note');
+  const button = box.getByRole('button', { name: 'Ya hice la compra' });
+  await button.click();
+  await expect(note).toContainText('solo números');
+  expect(sent).toEqual([]);
+  await box.getByLabel('Número de pedido de Coto').fill('12.345.678');
+  await button.click();
+  await expect(note).toContainText('no aparece en Mis pedidos');
+  await button.click();
+  await expect(note).toContainText('Compra confirmada');
+  await expect(button).toHaveCount(0);
+  expect(sent).toEqual([{ orderNumber: '12345678' }, { orderNumber: '12345678' }]);
+});
+
 test('AP-13 the order page shows the timeline and the replay link', async ({ page }) => {
   const replay = 'https://us.posthog.com/project/12345/replay/0193b2a0-7c1e-7a3b-9f00-1234567890ab';
   const t0 = Date.UTC(2026, 11, 14, 12, 0, 0);

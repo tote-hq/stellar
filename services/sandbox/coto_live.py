@@ -26,6 +26,7 @@ from coto_api import (
     branch_id_of,
     is_logged_out,
     parse_branches,
+    parse_cart,
     parse_delivery_options,
     selected_option,
 )
@@ -37,6 +38,7 @@ from coto_real import run_coto_real
 from coto_shop import cart_is_empty, empty_cart as _empty_operator_cart, line_added, open_result, search_url
 
 _COTO_PREFIX = "https://www.coto.com.ar/"
+_ORDERS_TRIES = 10
 _ADD_WAIT_MS = 10_000
 _DETAIL = "app-product-detail"
 _MAIN_ADD = "article product-add-show-remove"
@@ -1173,6 +1175,39 @@ class LiveCotoDriver:
         if not placed:
             return {}
         return {"store_order_id": placed}
+
+    async def cart_lines(self) -> int | None:
+        """Lines in the Coto cart. 0 with no session: nobody can buy. None when it cannot be read."""
+        data = await api_get(self.page, "cart")
+        if data is not None:
+            return parse_cart(data)["count"]
+        return 0 if await api_session(self.page) == "out" else None
+
+    async def find_order(self, number: str) -> bool | None:
+        """Is this order number on the page in front, or in Mis pedidos? None when that list did not open."""
+        from manual_finish import number_in
+
+        if number_in(await self._page_text(), number):
+            return True
+        before = self.page.url
+        await self._open_orders()
+        if self.page.url == before:
+            # /caja has no link to the list. The store's home has it.
+            if not await page_call(self.page.goto(_COTO_PREFIX, wait_until="domcontentloaded")):
+                return None
+            home = self.page.url
+            for _ in range(_ORDERS_TRIES):
+                await self.page.wait_for_timeout(1000)
+                await self._open_orders()
+                if self.page.url != home:
+                    break
+            else:
+                return None
+        for _ in range(_ORDERS_TRIES):
+            if number_in(await self._page_text(), number):
+                return True
+            await self.page.wait_for_timeout(1000)
+        return False
 
     async def _open_orders(self) -> None:
         try:

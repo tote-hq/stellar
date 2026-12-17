@@ -201,6 +201,7 @@ def auth(authorization: str = Header(default="")) -> None:
 def view(job: dict) -> dict:
     from coto_control import control_state, control_view
     from coto_real import public_job
+    from manual_finish import finish_view
 
     from obs import public_events
 
@@ -208,6 +209,7 @@ def view(job: dict) -> dict:
     shown["control"] = control_state(job)
     # The admin route turns this into "mine" or "another operator's".
     shown["holder"] = control_view(job)["holder"]
+    shown.update(finish_view(job))
     shown["events"] = public_events(job)
     return shown
 
@@ -550,6 +552,32 @@ async def job_control(
     who = admin if admin else "unknown"
     print(f"viewer=control job={job_id} to={body.to} admin={who} result={result}", flush=True)
     return {"result": result, **control_view(job)}
+
+
+class FinishIn(BaseModel):
+    # A 422 names the field, never the number the admin sent.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    order_number: str = Field(pattern=r"^[0-9]{5,20}$")
+
+
+@app.post("/jobs/{job_id}/finish", dependencies=[Depends(auth)])
+async def job_finish(
+    job_id: str,
+    body: FinishIn,
+    admin: str | None = None,
+    authorization: str = Header(default=""),
+) -> dict:
+    """A person bought this basket by hand. The worker checks it before the job ends."""
+    auth(authorization)
+    from coto_real import _ADMIN_STAMP
+    from manual_finish import request_finish
+
+    if admin is not None and _ADMIN_STAMP.fullmatch(admin) is None:
+        raise HTTPException(422, "invalid admin")
+    result = request_finish(jobs.get(job_id), body.order_number, admin)
+    print(f"viewer=finish job={job_id} admin={admin or 'unknown'} result={result}", flush=True)
+    return {"result": result}
 
 
 @app.post("/jobs/{job_id}/answer", dependencies=[Depends(auth)])
