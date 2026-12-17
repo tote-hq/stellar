@@ -42,6 +42,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         phase: job.phase ?? null,
         since: typeof job.since === 'number' ? job.since : null,
         mine: mineOf(job.holder, admin.hash),
+        step: typeof job.step === 'string' ? job.step : null,
+        finish: typeof job.finish === 'string' ? job.finish : null,
+        limitCentavos: typeof job.limit_centavos === 'number' ? job.limit_centavos : null,
       },
       { headers: PRIVATE },
     );

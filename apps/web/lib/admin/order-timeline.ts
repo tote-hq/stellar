@@ -38,6 +38,7 @@ const LABELS: Record<string, string> = {
   operator_takeover: 'Control tomado',
   operator_handback: 'Control devuelto',
   operator_resume: 'Reanudado',
+  operator_finish: 'Compra a mano',
   operator_input: 'Visor cerrado',
   operator_otp: 'Código',
   operator_outcome: 'Espera terminada',

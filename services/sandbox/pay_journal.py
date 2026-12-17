@@ -49,6 +49,13 @@ class PayJournal:
             "store_order_id": row[3],
         }
 
+    def used_by_another(self, store_order_id: str, job_id: str) -> bool:
+        """True when this store order already belongs to a different job."""
+        return self.db.execute(
+            "select 1 from pay_started where store_order_id=? and job_id<>? limit 1",
+            (store_order_id, job_id),
+        ).fetchone() is not None
+
     def note_order(self, job_id: str, store_order_id: str) -> None:
         if not job_id or not store_order_id:
             return

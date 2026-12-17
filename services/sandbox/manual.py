@@ -324,6 +324,9 @@ class ManualSessions:
                     except ValueError:
                         return
                     after = gate.counts.get(4, 0) + gate.counts.get(5, 0)
+                    if after > before:
+                        # From here a refund needs proof that nothing was bought (manual_finish).
+                        job["person_input"] = True
                     input_logged = log_viewer_input_first(
                         job_id, saw=after > before, logged=input_logged)
                     if forwarded:

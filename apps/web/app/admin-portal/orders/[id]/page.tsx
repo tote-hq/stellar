@@ -5,6 +5,7 @@ import { use, useEffect, useRef, useState } from 'react';
 import styles from '../../admin.module.css';
 import { controlResultNote, controlView, type OperatorControl } from '../../../../lib/admin/control-view.ts';
 import { applyViewerEvent, type ViewerPhase } from '../../../../lib/admin/loading.ts';
+import { cleanOrderNumber, finishNote, pesos, stepHelp } from '../../../../lib/admin/manual-finish.ts';
 import { replayLink, timelineRows, type TimelineEvent } from '../../../../lib/admin/order-timeline.ts';
 import { VIEWER_BLANK_NOTE, viewerConnectMessage, viewerFrameReady, viewerLoadNote, viewerReadyFromFrame } from '../../../../lib/admin/viewer-connect.ts';
 
@@ -74,6 +75,16 @@ const CONTROL_CSS = `
 `;
 
 type ControlSnap = { control: OperatorControl; phase: string | null; mine: boolean | null };
+/** Only the GET carries it. A control press does not change it. */
+type HandSnap = { step: string | null; finish: string | null; limitCentavos: number | null };
+
+function readHand(body: { step?: unknown; finish?: unknown; limitCentavos?: unknown }): HandSnap {
+  return {
+    step: typeof body.step === 'string' ? body.step : null,
+    finish: typeof body.finish === 'string' ? body.finish : null,
+    limitCentavos: typeof body.limitCentavos === 'number' ? body.limitCentavos : null,
+  };
+}
 
 function readControl(body: { control?: unknown; phase?: unknown; mine?: unknown }): ControlSnap {
   const control = body.control === 'agent' || body.control === 'human' ? body.control : null;
@@ -102,6 +113,10 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
   const [viewer, setViewer] = useState<ViewerPhase>('idle');
   const [controlNote, setControlNote] = useState<string | null>(null);
   const [controlSnap, setControlSnap] = useState<ControlSnap>({ control: null, phase: null, mine: null });
+  const [hand, setHand] = useState<HandSnap>({ step: null, finish: null, limitCentavos: null });
+  const [orderNumber, setOrderNumber] = useState('');
+  const [finishError, setFinishError] = useState<string | null>(null);
+  const [finishing, setFinishing] = useState(false);
   const [controlPending, setControlPending] = useState(false);
   const [timeline, setTimeline] = useState<{ events: TimelineEvent[]; replayUrl: string | null } | null>(null);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -181,9 +196,10 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
       void fetch(`/api/admin/orders/${id}/control`, { cache: 'no-store' })
         .then(async (res) => {
           if (!res.ok || gone) return;
-          const body = (await res.json()) as { control?: unknown; phase?: unknown; mine?: unknown };
+          const body = (await res.json()) as Parameters<typeof readControl>[0] & Parameters<typeof readHand>[0];
           if (gone) return;
           setControlSnap(readControl(body));
+          setHand(readHand(body));
         })
         .catch(() => {});
     };
@@ -259,6 +275,32 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
       .finally(() => setControlPending(false));
   }
 
+  function sendFinish() {
+    const number = cleanOrderNumber(orderNumber);
+    if (!number) {
+      setFinishError('Escribí el número de pedido de Coto: solo números, 5 como mínimo.');
+      return;
+    }
+    setFinishError(null);
+    setFinishing(true);
+    void fetch(`/api/admin/orders/${id}/finish`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
+      body: JSON.stringify({ orderNumber: number }),
+    })
+      .then(async (res) => {
+        if (!res.ok) throw new Error('finish');
+        const body = (await res.json()) as { result?: string };
+        if (body.result === 'accepted') setHand((now) => ({ ...now, finish: 'checking' }));
+        else setFinishError('No se pudo enviar: otro operador tiene el control o la compra ya terminó.');
+      })
+      .catch(() => setFinishError('No hubo respuesta. Probá de nuevo.'))
+      .finally(() => setFinishing(false));
+  }
+
+  const waiting = controlSnap.phase === 'needs_human';
+  const help = stepHelp(hand.step);
+  const finishText = finishError ?? finishNote(hand.finish);
   const view = controlView(controlSnap, controlPending);
   const button = view.button;
 
@@ -350,6 +392,51 @@ export default function AdminOrder({ params }: { params: Promise<{ id: string }>
           </p>
         ) : null}
       </section>
+      {waiting || hand.finish === 'placed' ? (
+        <section className="admin-control-plate" aria-label="Terminar a mano" data-testid="admin-manual-finish">
+          {waiting ? (
+            <>
+              <h2 style={{ fontSize: '1.1rem', margin: '0 0 8px' }}>El robot se frenó en: {help.title}</h2>
+              <p className="admin-control-note">{help.todo}</p>
+              <p className="admin-control-note">
+                Después tocá “Devolver al agente” y el robot sigue. En el pago, terminá la compra vos.
+              </p>
+              <h3 style={{ fontSize: '1rem', margin: '12px 0 8px' }}>Si hiciste la compra vos</h3>
+              {hand.limitCentavos !== null ? (
+                <p className="admin-control-note">No pagues más de {pesos(hand.limitCentavos)}.</p>
+              ) : null}
+              {controlSnap.mine === false ? null : (
+                <form
+                  className="admin-control-actions"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    sendFinish();
+                  }}
+                >
+                  <label htmlFor="admin-order-number" style={{ flexBasis: '100%' }}>
+                    Número de pedido de Coto
+                  </label>
+                  <input
+                    id="admin-order-number"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    value={orderNumber}
+                    onChange={(event) => setOrderNumber(event.target.value)}
+                    aria-describedby="admin-finish-note"
+                    style={{ minHeight: 44, padding: '0 8px', font: 'inherit', background: '#ffffff', color: '#2a1a14', border: '1px solid #44403c', borderRadius: 8 }}
+                  />
+                  <button type="submit" data-testid="admin-finish" disabled={finishing || hand.finish === 'checking'}>
+                    Ya hice la compra
+                  </button>
+                </form>
+              )}
+            </>
+          ) : null}
+          <p id="admin-finish-note" role="status" data-testid="admin-finish-note" style={{ margin: '8px 0 0' }}>
+            {finishText}
+          </p>
+        </section>
+      ) : null}
       {src ? (
         <iframe
           ref={frame}

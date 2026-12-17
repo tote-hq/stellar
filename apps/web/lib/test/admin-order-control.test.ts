@@ -26,6 +26,7 @@ const state: {
   controlError: Error | null;
   reads: string[];
   controls: { jobId: string; to: string; stamp: string | undefined }[];
+  finishes: { jobId: string; number: string; stamp: string | undefined }[];
 } = {
   job: null,
   readError: null,
@@ -33,6 +34,7 @@ const state: {
   controlError: null,
   reads: [],
   controls: [],
+  finishes: [],
 };
 
 mock.module(new URL('../checkout/sandbox.ts', import.meta.url).href, {
@@ -42,6 +44,10 @@ mock.module(new URL('../checkout/sandbox.ts', import.meta.url).href, {
       if (state.readError) throw state.readError;
       if (!state.job) throw new Error('missing job');
       return state.job;
+    },
+    async finishJob(jobId: string, number: string, _env: NodeJS.ProcessEnv, stamp?: string) {
+      state.finishes.push({ jobId, number, stamp });
+      return 'accepted';
     },
     async setControl(jobId: string, to: string, _env: NodeJS.ProcessEnv, stamp?: string) {
       state.controls.push({ jobId, to, stamp });
@@ -80,6 +86,9 @@ function job(): SandboxJob {
     control: 'agent',
     since: 1_700_000_000_000,
     holder: 'abcdef012345',
+    step: 'checkout',
+    finish: 'not_found',
+    limit_centavos: 347_400,
     ticket: 'secret-ticket',
     viewerUrl: 'https://sandbox.test/viewer/?job=job-control',
     adminViewerUrl: 'https://sandbox.test/viewer/?job=job-control',
@@ -133,7 +142,7 @@ describe('admin order control', () => {
     assert.equal(text.includes('ticket'), false);
     assert.equal(text.includes('url'), false);
     assert.equal(text.includes('viewer'), false);
-    assert.deepEqual(JSON.parse(text), { control: 'agent', phase: 'shop', since: 1_700_000_000_000, mine: false });
+    assert.deepEqual(JSON.parse(text), { control: 'agent', phase: 'shop', since: 1_700_000_000_000, mine: false, step: 'checkout', finish: 'not_found', limitCentavos: 347_400 });
     assert.equal(text.includes('abcdef012345'), false);
     assert.deepEqual(state.reads, [JOB]);
     const { __setAdminStoreForTests } = await import('../admin/store.ts');
@@ -210,6 +219,31 @@ describe('admin order control', () => {
     const stamp = (await tokenHash('jti-control-human')).slice(0, 12);
     assert.match(stamp, /^[0-9a-f]{12}$/);
     assert.equal(state.controls[0]?.stamp, stamp);
+    const { __setAdminStoreForTests } = await import('../admin/store.ts');
+    __setAdminStoreForTests(null);
+  });
+
+  it('MF-06 sends a typed order number only with a session, a CSRF token and valid digits', async () => {
+    const cookie = await session('jti-finish');
+    const { checkoutStore } = await import('../checkout/store.ts');
+    await checkoutStore().set(record());
+    const { POST } = await import('../../app/api/admin/orders/[id]/finish/route.ts');
+    const send = (headers: Record<string, string>, orderNumber: unknown) =>
+      POST(
+        new Request(`https://admin.changuito.me/api/admin/orders/${ORDER}/finish`, {
+          method: 'POST', headers, body: JSON.stringify({ orderNumber }),
+        }),
+        { params: Promise.resolve({ id: ORDER }) },
+      );
+    const ok = { cookie, 'x-csrf-token': 'csrf-test' };
+    assert.equal((await send({}, '12345678')).status, 401);
+    assert.equal((await send({ cookie }, '12345678')).status, 401);
+    assert.equal((await send(ok, '12a')).status, 400);
+    assert.deepEqual(state.finishes, []);
+    const res = await send(ok, '12.345.678');
+    assert.deepEqual(await res.json(), { result: 'accepted' });
+    const { tokenHash } = await import('../admin/cookie.ts');
+    assert.deepEqual(state.finishes, [{ jobId: JOB, number: '12345678', stamp: (await tokenHash('jti-finish')).slice(0, 12) }]);
     const { __setAdminStoreForTests } = await import('../admin/store.ts');
     __setAdminStoreForTests(null);
   });

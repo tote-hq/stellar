@@ -117,6 +117,12 @@ export interface SandboxJob {
   since?: number | null;
   /** Stamp of the admin who took control. The admin route compares it and never returns it. */
   holder?: string | null;
+  /** Phase where the job last stopped for a person. Admin only. */
+  step?: string | null;
+  /** State of a purchase an operator says they made by hand. Admin only. */
+  finish?: string | null;
+  /** The most the operator may pay: approved goods plus the shipping provision. Admin only. */
+  limit_centavos?: number | null;
 }
 
 export interface SandboxItem {
@@ -693,6 +699,31 @@ export async function setControl(
     since: typeof body.since === 'number' ? body.since : null,
     holder: typeof body.holder === 'string' ? body.holder : null,
   };
+}
+
+/**
+ * Tells the worker that an operator bought this basket by hand. `accepted`
+ * means it will check the number, not that the order exists: the answer comes
+ * with the next job read. A failed call throws, as in `setControl`.
+ */
+export async function finishJob(
+  jobId: string,
+  orderNumber: string,
+  env: NodeJS.ProcessEnv = process.env,
+  stamp?: string,
+): Promise<ResumeResult> {
+  const target = await jobTarget(jobId, env);
+  if (!target) throw new Error('checkout is off: no SANDBOX_URL');
+  const admin = stamp && /^[0-9a-f]{12}$/.test(stamp) ? `?admin=${stamp}` : '';
+  const res = await fetch(`${target.base}/jobs/${encodeURIComponent(jobId)}/finish${admin}`, {
+    method: 'POST',
+    headers: target.headers,
+    body: JSON.stringify({ order_number: orderNumber }),
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error(`sandbox answered ${res.status}`);
+  const body = (await res.json()) as { result?: unknown };
+  return body.result === 'accepted' ? 'accepted' : 'rejected';
 }
 
 /** Origin of `SANDBOX_URL`, for the admin document's frame-src. Null when it is unset or not a URL. */

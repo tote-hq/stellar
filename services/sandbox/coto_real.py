@@ -17,6 +17,7 @@ import time
 from typing import Awaitable, Callable
 
 import alerts
+import manual_finish
 from coto_control import held_by_person, request_handback
 
 POLL_S = 1.0
@@ -584,6 +585,7 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
 
     job["status"] = "running"
     job["phase"] = "needs_human"
+    job["stopped_at"] = where
     start = now_ms()
     # A takeover already knows its kind. Reading the page would classify a
     # half-finished step and could log a value from it.
@@ -697,6 +699,12 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
             # Already human: drop a late takeover flag and leave the challenge.
             if job.pop("takeover_requested", False):
                 continue
+            number = job.pop("manual_order", None)
+            if isinstance(number, str):
+                placed = await _finish_by_hand(job, driver, number, phases, state, now_ms, sleep)
+                if placed is not None:
+                    return _close(placed)
+                continue
             if job.pop("resume_requested", False):
                 resumed = await _apply_resume(job, driver, where, phases, state, now_ms)
                 _ev(
@@ -726,6 +734,8 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
                     if new_kind != "bank_push":
                         await _switch_kind(job, driver, state, new_kind, now_ms())
                 continue
+            if where not in ("checkout", "payment") and manual_finish.person_had_browser(job):
+                await manual_finish.sample_cart(job, driver, now_ms())
             if held_by_person(job) and where != "payment":
                 # A page that looks finished is not a hand-back: the person may
                 # be in the middle of it (tote-hq/changuito-tasks#285). The card
@@ -750,11 +760,41 @@ async def _human(job, driver, where: str, phases, now_ms, sleep, log, token, ori
                 return _close({"cleared": True})
         log(f"phase={where} code=needs_human_timeout")
         _leave_challenge(job)
+        if where != "payment" and manual_finish.person_had_browser(job) and hasattr(driver, "cart_lines"):
+            # A person had the browser. A refund needs proof that they bought
+            # nothing (tote-hq/changuito-tasks#286).
+            if not await manual_finish.nothing_bought(job, driver, where, now_ms()):
+                log(f"phase={where} code=purchase_unproven")
+                return _close(_unknown_result(phases, None))
         return _close(_fail(where, "needs_human_timeout", phases))
     finally:
         _set_sealed(driver, False)
         if job_id:
             unbind_job_page(job_id)
+
+
+async def _finish_by_hand(job, driver, number: str, phases, state: dict, now_ms, sleep) -> dict | None:
+    """The job ends as placed when the typed number holds. Otherwise the wait goes on and says why."""
+    from pay_journal import open_journal
+
+    _set_sealed(driver, False)
+    try:
+        outcome = await manual_finish.check(job, driver, number, sleep)
+    except Exception as exc:
+        print(f"manual-finish failed={type(exc).__name__}", flush=True)
+        outcome = "orders_unread"
+    _ev(job, "operator_finish", admin=_last_admin(job), outcome=outcome)
+    if outcome != "placed":
+        job["manual_state"] = outcome
+        _set_sealed(driver, state["kind"] == "card")
+        return None
+    journal = open_journal()
+    job_id = str(job.get("job_id") or "")
+    journal.start(job_id, str(job.get("order_id") or ""), now_ms())
+    journal.note_order(job_id, number)
+    job["manual_state"] = "placed"
+    _leave_challenge(job)
+    return _placed(number, phases)
 
 
 async def _shopper(job, driver, where, phases, now_ms, sleep, log, ask: dict) -> dict:
@@ -974,6 +1014,12 @@ async def _guarded_payment(job, driver, phases, now_ms, sleep, log, token, origi
         if not isinstance(pressed, dict):
             pressed = {}
         if pressed.get("placed"):
+            # Kept so the same number cannot close another job by hand.
+            # A failed note must not turn a placed order into an unknown one.
+            try:
+                journal.note_order(job_id, str(pressed["placed"]))
+            except Exception:
+                pass
             out = _placed(str(pressed["placed"]), phases)
             charged = pressed.get("charged_total_centavos")
             if type(charged) is int and charged >= 0:

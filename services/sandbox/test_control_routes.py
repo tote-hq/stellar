@@ -96,6 +96,23 @@ class ControlRouteTest(unittest.IsolatedAsyncioTestCase):
             self.server.app, method, path, headers=self._headers(token), body=body, query=query,
         )
 
+    async def test_mf_06_finish_checks_the_number_and_never_logs_it(self):
+        job = self._job("needs_human")
+        job["challenge"] = {"kind": "unknown"}
+        for bad in ("1234", "12a45", ""):
+            res = await self._send("POST", f"/jobs/{self.job_id}/finish", body={"order_number": bad}, query="admin=abcdef012345")
+            self.assertEqual(res["status"], 422)
+        self.assertNotIn("manual_order", job)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            res = await self._send("POST", f"/jobs/{self.job_id}/finish", body={"order_number": "12345678"}, query="admin=abcdef012345")
+        self.assertEqual(json.loads(res["body"]), {"result": "accepted"})
+        self.assertEqual(job["manual_order"], "12345678")
+        self.assertNotIn("12345678", buf.getvalue())
+        read = await self.server.read(self.job_id)
+        self.assertEqual(read["finish"], "checking")
+        self.assertNotIn("12345678", json.dumps(read))
+
     async def test_oc_06_the_job_read_names_who_holds_control(self):
         job = self._job("needs_human")
         job["challenge"] = {"kind": "unknown"}
