@@ -16,12 +16,14 @@
  *
  * `find_order` goes through the contract client, which on protocol 30 often
  * cannot decode the ledger entries the simulation needs. When that read fails,
+ * `readOrderEntry` reads the contract's storage directly, and then
  * `readOrderFromEvents` rebuilds the order the same way Channels finds an
  * `opened` hash: raw JSON-RPC `getEvents` and `scValToNative` on the value.
  */
 import { Buffer } from 'node:buffer';
 
 import { fromHex, toHex } from '../order.ts';
+import { readOrderEntry } from './escrow-entry.ts';
 import { readOrderFromEvents } from './escrow-events.ts';
 import { checkoutStore, type CheckoutRecord } from './store.ts';
 
@@ -102,6 +104,12 @@ export async function readOrder(orderIdHex: string): Promise<OrderAccount | null
     if (found) return asOrder(orderIdHex, found);
   } catch (err) {
     console.warn('[escrow] read failed', err instanceof Error ? err.name : 'failed');
+  }
+  try {
+    const entry = unwrapOrder(await readOrderEntry(orderIdHex));
+    if (entry) return asOrder(orderIdHex, entry);
+  } catch (err) {
+    console.warn('[escrow] entry read failed', err instanceof Error ? err.name : 'failed');
   }
   try {
     const fromEvents = await readOrderFromEvents(orderIdHex);

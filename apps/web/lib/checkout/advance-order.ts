@@ -267,6 +267,7 @@ export async function advanceOrder(rec: CheckoutRecord): Promise<Response> {
   }
   if (!rec.jobId) return reply(rec, 'quoted');
 
+  const held = rec.payment === 'unknown';
   let finished: 'settle' | 'refund' | null = null;
   let operatorFinish: { outcome: string; charged: number } | null = null;
   let note: string | null = null;
@@ -296,11 +297,14 @@ export async function advanceOrder(rec: CheckoutRecord): Promise<Response> {
         if (typeof charged === 'number' && Number.isSafeInteger(charged) && charged >= 0) {
           rec.chargedTotalCentavos = charged;
         }
-        const decision = cotoRealOutcome({
+        const answer = cotoRealOutcome({
           status: job.status,
           payment: job.result?.payment ?? null,
           storeOrderId: job.result?.store_order_id ?? null,
         });
+        // Once held, a worker that forgot the job (a 404 reads as a refund) proves
+        // nothing. Only a confirmed purchase or a person moves the money.
+        const decision = held && answer === 'refund' ? 'hold' : answer;
         if (job.status === 'running' && job.phase === 'needs_human') {
           note = COTO_REAL_WAIT;
           try {

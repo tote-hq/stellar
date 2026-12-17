@@ -133,8 +133,8 @@ const TTL_SECONDS = 60 * 60 * 24;
 /** Held until a person checks the store, so it outlives a weekend. */
 const UNKNOWN_TTL_SECONDS = TTL_SECONDS * 30;
 
-export function recordTtlSeconds(rec: Pick<CheckoutRecord, 'payment' | 'outcome'>): number {
-  return rec.payment === 'unknown' && !rec.outcome ? UNKNOWN_TTL_SECONDS : TTL_SECONDS;
+export function recordTtlSeconds(rec: Pick<CheckoutRecord, 'checkoutKind' | 'payment' | 'outcome'>): number {
+  return rec.checkoutKind === 'coto_real_v1' && rec.payment === 'unknown' && !rec.outcome ? UNKNOWN_TTL_SECONDS : TTL_SECONDS;
 }
 const KEY = (orderId: string) => `checkout:${orderId}`;
 const BUYER_KEY = (buyer: string) => `checkout-buyer:${buyer}`;

@@ -12,7 +12,7 @@ import { cotoRealRecord } from './coto-guard.ts';
 import { shopperCopy } from './coto-real.ts';
 import { readOrder } from './escrow-server.ts';
 import { finishFromRecord } from './operator-pool.ts';
-import { claimStoreOrder, dropStoreOrder, withResolveLease } from './store-order-claim.ts';
+import { claimStoreOrder, dropStoreOrder, keepSentStoreOrder, sentStoreOrder, withResolveLease } from './store-order-claim.ts';
 import { checkoutStore, type CheckoutRecord } from './store.ts';
 
 /** `closed` moves no money: the escrow already closed and only the record and the account are behind. */
@@ -50,7 +50,7 @@ async function decide(orderId: string, decision: ResolveDecision, admin: string)
   if (rec?.operatorResolved && rec.outcome) {
     // A press that died after the close can leave the account behind.
     const finish = finishFromRecord(rec);
-    if (finish) await releaseRecorded(rec, { ...finish, charged: rec.outcome === 'settled' ? chargedFor(rec) : 0 }, 'from_record');
+    if (finish) await releaseRecorded(rec, finish, 'from_record');
     return rec.outcome;
   }
   if (!heldUnknown(rec)) return 'rejected';
@@ -61,6 +61,12 @@ async function decide(orderId: string, decision: ResolveDecision, admin: string)
 
   const number = decision.outcome === 'placed' ? decision.orderNumber : undefined;
   if (number && !(await claimStoreOrder(number, orderId))) return 'used';
+  const sent = await sentStoreOrder(orderId);
+  if (number && number !== sent) {
+    // With the escrow open, the earlier number did not settle: this one corrects it.
+    if (sent && order.status === 'open') await dropStoreOrder(sent, orderId);
+    await keepSentStoreOrder(orderId, number);
+  }
 
   const bought = number !== undefined || (decision.outcome === 'closed' && order.status === 'settled');
   await recordOrderEvent(orderId, 'operator_resolve', { admin, outcome: bought ? 'placed' : 'not_attempted' });
@@ -73,12 +79,13 @@ async function decide(orderId: string, decision: ResolveDecision, admin: string)
       const settled = closed.outcome === 'settled';
       closed.operatorResolved = true;
       closed.payment = settled ? 'placed' : 'not_attempted';
-      closed.storeOrderId = settled ? number : undefined;
+      closed.storeOrderId = settled ? number ?? sent : undefined;
       closed.error = settled ? undefined : shopperCopy(null);
       closed.resultCode = undefined;
     },
   });
-  if (rec.outcome) return rec.outcome;
-  if (number) await dropStoreOrder(number, orderId);
-  return 'failed';
+  if (!rec.outcome) return 'failed';
+  // Refunded as not bought: an earlier number was wrong, so it goes back.
+  if (rec.outcome === 'refunded' && decision.outcome === 'not_placed' && sent) await dropStoreOrder(sent, orderId);
+  return rec.outcome;
 }

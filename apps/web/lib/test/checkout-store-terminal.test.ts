@@ -21,8 +21,9 @@ describe('checkout store and a resolved order', () => {
 
   it('RU-05 an order held as unknown lives 30 days, any other one a day', () => {
     const day = 60 * 60 * 24;
-    assert.equal(recordTtlSeconds({ payment: 'unknown' }), 30 * day);
-    assert.equal(recordTtlSeconds({ payment: 'unknown', outcome: 'refunded' }), day);
+    assert.equal(recordTtlSeconds({ checkoutKind: 'coto_real_v1', payment: 'unknown' }), 30 * day);
+    assert.equal(recordTtlSeconds({ checkoutKind: 'coto_real_v1', payment: 'unknown', outcome: 'refunded' }), day);
+    assert.equal(recordTtlSeconds({ payment: 'unknown' }), day);
     assert.equal(recordTtlSeconds({ payment: 'placed' }), day);
     assert.equal(recordTtlSeconds({}), day);
   });

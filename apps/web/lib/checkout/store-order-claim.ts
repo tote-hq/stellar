@@ -9,7 +9,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import { db, hasDatabase } from '../db.ts';
-import { kvClaim, kvRelease } from '../kv.ts';
+import { kvClaim, kvGet, kvRelease, kvSet } from '../kv.ts';
 import { cotoRealRecord } from './coto-guard.ts';
 import type { CheckoutRecord } from './store.ts';
 
@@ -18,6 +18,8 @@ const NUMBER_TTL_SECONDS = 60 * 60 * 24 * 400;
 const LEASE_TTL_SECONDS = 180;
 
 const numberKey = (number: string) => `store-order:coto:${createHash('sha256').update(number).digest('hex')}`;
+/** The number an operator last sent for an order, until its close is known. */
+const sentKey = (orderId: string) => `checkout-resolve-number:${orderId}`;
 const leaseKey = (orderId: string) => `checkout-resolve:${orderId}`;
 
 const g = globalThis as { __chgClaims?: Map<string, string>; __chgCheckouts?: Map<string, CheckoutRecord> };
@@ -56,9 +58,23 @@ export async function claimStoreOrder(number: string, orderId: string): Promise<
   return take(numberKey(number), orderId, NUMBER_TTL_SECONDS);
 }
 
-/** The close did not happen, so the number may have been a typo. */
+/** Give a number back: the order closed without it. */
 export async function dropStoreOrder(number: string, orderId: string): Promise<void> {
   await drop(numberKey(number), orderId);
+}
+
+/**
+ * A settle can land after its answer is lost. The number sent with it stays
+ * claimed, and is kept here so the next press can still record it.
+ */
+export async function sentStoreOrder(orderId: string): Promise<string | undefined> {
+  const value = hasDatabase() ? await kvGet(sentKey(orderId)) : memory().get(sentKey(orderId));
+  return typeof value === 'string' ? value : undefined;
+}
+
+export async function keepSentStoreOrder(orderId: string, number: string): Promise<void> {
+  if (hasDatabase()) await kvSet(sentKey(orderId), number, NUMBER_TTL_SECONDS);
+  else memory().set(sentKey(orderId), number);
 }
 
 /** Remember the number of a settled Coto order. Never throws: the money already moved. */

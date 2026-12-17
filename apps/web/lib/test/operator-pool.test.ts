@@ -254,6 +254,20 @@ describe('operator pool', { concurrency: 1 }, () => {
     assert.deepEqual(previousScreen(row?.pausedReason ?? null), { status: 'free', pausedReason: null });
   });
 
+  it('RU-03 a screen opened while the row still said busy keeps the unknown pause', async () => {
+    const { pauseUnknown, previousScreen, release, screenReason } = await import('../checkout/operator-pool.ts');
+    const order = 'order-ru-03b';
+    const seed = () => __seedOperatorAccountForTests(account({
+      id: 'coto-1', status: 'paused', currentOrder: order, pausedReason: screenReason('busy', null),
+    }));
+    seed();
+    await pauseUnknown('coto-1', order);
+    assert.deepEqual(previousScreen((await readAccount('coto-1'))?.pausedReason ?? null), { status: 'paused', pausedReason: 'unknown_outcome' });
+    seed();
+    await release('coto-1', order, 'not_attempted');
+    assert.equal((await readAccount('coto-1'))?.currentOrder, null);
+  });
+
   it('OP-05 gives the freed account to the oldest queued order', async () => {
     const holder = 'order-holder';
     const first = 'order-first';

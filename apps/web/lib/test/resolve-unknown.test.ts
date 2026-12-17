@@ -296,9 +296,34 @@ describe('resolve an order held as unknown', { concurrency: 1 }, () => {
     const rec = (await store.get(ORDER))!;
     assert.deepEqual([rec.outcome, rec.payment, rec.storeOrderId], [undefined, 'unknown', undefined]);
     const { claimStoreOrder } = await import('../checkout/store-order-claim.ts');
-    assert.equal(await claimStoreOrder(NUMBER, OTHER), true);
+    assert.equal(await claimStoreOrder(NUMBER, OTHER), false);
     assert.equal((await press({ outcome: 'placed', orderNumber: '11112222' })).result, 'settled');
     assert.equal((await store.get(ORDER))?.storeOrderId, '11112222');
+    assert.equal(await claimStoreOrder(NUMBER, OTHER), true);
+  });
+
+  it('RU-14 a settle that lands after its answer is lost keeps its number', async () => {
+    chain.instead = () => { throw new Error('fetch failed'); };
+    assert.equal((await press(placed)).result, 'failed');
+    chain.order = openOrder({ status: 'settled' });
+    assert.equal((await press({ outcome: 'closed' })).result, 'settled');
+    assert.equal((await store.get(ORDER))?.storeOrderId, NUMBER);
+    const { claimStoreOrder } = await import('../checkout/store-order-claim.ts');
+    assert.equal(await claimStoreOrder(NUMBER, OTHER), false);
+  });
+
+  it('RU-15 a poll that releases the account first still counts the charge', async () => {
+    await press(placed);
+    seed();
+    await advanceOrder(structuredClone((await store.get(ORDER))!));
+    assert.deepEqual([(await account()).status, (await account()).spentCentavos], ['free', 900_000]);
+  });
+
+  it('RU-15 a held order is not refunded when the worker forgets the job', async () => {
+    globalThis.fetch = (async () => new Response('unknown job', { status: 404 })) as typeof fetch;
+    await advanceOrder(structuredClone((await store.get(ORDER))!));
+    await untouched();
+    assert.equal((await store.get(ORDER))?.payment, 'unknown');
   });
 
   it('RU-15 a poll that read the order before the decision changes nothing after it', async () => {

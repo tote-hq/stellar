@@ -13,8 +13,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import postgres from 'postgres';
 
-import { pauseUnknown, readAccount, release, screenReason } from '../checkout/operator-pool.ts';
-import { claimStoreOrder, dropStoreOrder, noteStoreOrder, withResolveLease } from '../checkout/store-order-claim.ts';
+import { pauseUnknown, readAccount, release, saveHeld, screenReason } from '../checkout/operator-pool.ts';
+import { claimStoreOrder, dropStoreOrder, keepSentStoreOrder, noteStoreOrder, sentStoreOrder, withResolveLease } from '../checkout/store-order-claim.ts';
 import { checkoutStore, type CheckoutRecord } from '../checkout/store.ts';
 import { resetDb } from '../db.ts';
 
@@ -83,6 +83,15 @@ describe('resolve against Postgres', { concurrency: 1 }, () => {
     assert.deepEqual([row?.status, row?.currentOrder, row?.pausedReason], ['paused', null, screenReason('free', null)]);
   });
 
+  it('a write over a row that changed since it was read does nothing', async () => {
+    await seed('paused', screenReason('free', null), null);
+    const read = (await readAccount('coto-1'))!;
+    assert.equal(await saveHeld(read, { ...read, status: 'free', pausedReason: null }), true);
+    await sql`update operator_account set status = 'busy', current_order = ${OTHER}`;
+    assert.equal(await saveHeld(read, { ...read, status: 'free', pausedReason: null }), false);
+    assert.equal((await readAccount('coto-1'))?.currentOrder, OTHER);
+  });
+
   it('pauses only the account that order is using', async () => {
     await seed('busy', null, OTHER);
     await pauseUnknown('coto-1', ORDER);
@@ -124,6 +133,8 @@ describe('resolve against Postgres', { concurrency: 1 }, () => {
     await noteStoreOrder(other);
     await sql`delete from kv where key like 'checkout:%'`;
     assert.equal(await claimStoreOrder('87654321', ORDER), false);
+    await keepSentStoreOrder(ORDER, '87654321');
+    assert.equal(await sentStoreOrder(ORDER), '87654321');
     assert.equal(JSON.stringify(await sql`select key from kv`).includes('87654321'), false);
   });
 
