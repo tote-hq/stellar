@@ -96,6 +96,15 @@ class ControlRouteTest(unittest.IsolatedAsyncioTestCase):
             self.server.app, method, path, headers=self._headers(token), body=body, query=query,
         )
 
+    async def test_oc_06_the_job_read_names_who_holds_control(self):
+        job = self._job("needs_human")
+        job["challenge"] = {"kind": "unknown"}
+        self.assertIsNone((await self.server.read(self.job_id))["holder"])
+        await self._send("POST", f"/jobs/{self.job_id}/control", body={"to": "human"}, query="admin=abcdef012345")
+        self.assertEqual((await self.server.read(self.job_id))["holder"], "abcdef012345")
+        await self._send("POST", f"/jobs/{self.job_id}/control", body={"to": "agent"}, query="admin=abcdef012345")
+        self.assertIsNone((await self.server.read(self.job_id))["holder"])
+
     async def test_pb_03_an_answered_question_leaves_the_job_before_the_worker_wakes(self):
         job = self._job("needs_shopper")
         job["prompt"] = {"label": "¿En qué sucursal retirás?", "fieldRef": "pickup_branch"}
@@ -126,7 +135,7 @@ class ControlRouteTest(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(response["status"], 200)
         body = json.loads(response["body"])
-        self.assertEqual(set(body), {"result", "control", "phase", "since"})
+        self.assertEqual(set(body), {"result", "control", "phase", "since", "holder"})
         self.assertEqual(body, {"result": "accepted", **control_view(job)})
         self.assertEqual(body["control"], "human")
         self.assertIs(job.get("takeover_requested"), True)

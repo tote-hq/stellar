@@ -2,52 +2,55 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
-import { controlView } from '../admin/control-view.ts';
+import { controlResultNote, controlView } from '../admin/control-view.ts';
 
+// tote-hq/changuito-tasks#285 (OC-06): one button, for who drives now.
 describe('admin control view', () => {
-  it('gives the agent badge, tone and an enabled Tomar control button', () => {
+  it('offers Tomar control while the agent drives', () => {
     const view = controlView({ control: 'agent', phase: 'shop' }, false);
     assert.equal(view.badge, 'Controla: Agente');
     assert.equal(view.tone, 'agent');
     assert.equal(view.note, null);
-    const take = view.buttons.find((button) => button.label === 'Tomar control');
-    assert.ok(take);
-    assert.equal(take.enabled, true);
-    assert.equal(take.testId, 'admin-take-control');
+    assert.deepEqual(view.button, { label: 'Tomar control', testId: 'admin-take-control', enabled: true });
   });
 
-  it('gives the operator badge and enables hand-back in needs_human', () => {
-    const view = controlView({ control: 'human', phase: 'needs_human' }, false);
-    assert.equal(view.badge, 'Controla: Operador');
+  it('offers the hand-back to the admin who has control', () => {
+    const view = controlView({ control: 'human', phase: 'needs_human', mine: true }, false);
+    assert.equal(view.badge, 'Tenés el control');
     assert.equal(view.tone, 'human');
-    const hand = view.buttons.find((button) => button.label === 'Devolver al agente');
-    assert.ok(hand);
-    assert.equal(hand.enabled, true);
-    assert.equal(hand.testId, 'admin-hand-back');
+    assert.match(view.note ?? '', /no hace nada hasta que se lo devuelvas/);
+    assert.deepEqual(view.button, { label: 'Devolver al agente', testId: 'admin-hand-back', enabled: true });
   });
 
-  it('lets another admin take control in needs_human and says only the holder uses the screen', () => {
-    const view = controlView({ control: 'human', phase: 'needs_human' }, false);
-    const take = view.buttons.find((button) => button.label === 'Tomar control');
-    assert.ok(take);
-    assert.equal(take.enabled, true);
-    assert.equal(view.note, 'Pueden mirar varias personas. Solo quien tomó el control usa la pantalla.');
+  it('offers Tomar control when another admin has it', () => {
+    const view = controlView({ control: 'human', phase: 'needs_human', mine: false }, false);
+    assert.equal(view.badge, 'Controla: Otro operador');
+    assert.match(view.note ?? '', /tomá el control/);
+    assert.deepEqual(view.button, { label: 'Tomar control', testId: 'admin-take-control', enabled: true });
   });
 
-  it('gives no purchase and no buttons when control is null', () => {
+  it('says the agent asked for help when it stopped by itself', () => {
+    for (const mine of [null, undefined]) {
+      const view = controlView({ control: 'human', phase: 'needs_human', mine }, false);
+      assert.equal(view.badge, 'El agente pidió ayuda');
+      assert.equal(view.button?.testId, 'admin-hand-back');
+      assert.equal(view.button?.enabled, true);
+    }
+  });
+
+  it('gives no purchase and no button when control is null', () => {
     const view = controlView({ control: null, phase: null }, false);
     assert.equal(view.badge, 'Sin compra en curso');
     assert.equal(view.tone, null);
     assert.equal(view.note, null);
-    assert.deepEqual(view.buttons, []);
+    assert.equal(view.button, null);
   });
 
-  it('pending disables both buttons and shows the changing note', () => {
+  it('pending disables the button and shows the changing note', () => {
     for (const control of ['agent', 'human'] as const) {
-      const view = controlView({ control, phase: 'needs_human' }, true);
+      const view = controlView({ control, phase: 'needs_human', mine: true }, true);
       assert.equal(view.note, 'Cambiando el control…');
-      assert.equal(view.buttons.length, 2);
-      for (const button of view.buttons) assert.equal(button.enabled, false);
+      assert.equal(view.button?.enabled, false);
     }
   });
 
@@ -56,33 +59,39 @@ describe('admin control view', () => {
     assert.equal(view.badge, 'Espera al cliente');
     assert.equal(view.tone, null);
     assert.match(view.note ?? '', /cliente tiene que responder/);
-    assert.equal(view.buttons.length, 2);
-    for (const button of view.buttons) assert.equal(button.enabled, false);
-    const pending = controlView({ control: 'human', phase: 'needs_shopper' }, true);
-    assert.equal(pending.note, 'Cambiando el control…');
-    for (const button of pending.buttons) assert.equal(button.enabled, false);
+    assert.equal(view.button, null);
+    assert.equal(controlView({ control: 'human', phase: 'needs_shopper' }, true).note, 'Cambiando el control…');
   });
 
-  it('human outside needs_human disables Devolver al agente', () => {
-    const view = controlView({ control: 'human', phase: 'shop' }, false);
-    const hand = view.buttons.find((button) => button.label === 'Devolver al agente');
-    assert.ok(hand);
-    assert.equal(hand.enabled, false);
-    const take = view.buttons.find((button) => button.label === 'Tomar control');
-    assert.ok(take);
-    assert.equal(take.enabled, false);
-    assert.equal(view.note, null);
+  it('human outside needs_human is the agent stopping: the hand-back waits', () => {
+    const view = controlView({ control: 'human', phase: 'shop', mine: true }, false);
+    assert.equal(view.button?.testId, 'admin-hand-back');
+    assert.equal(view.button?.enabled, false);
+    assert.match(view.note ?? '', /frenando/);
   });
 
-  it('the order page polls control, paints the badge and buttons, and keeps Continuar', () => {
+  it('every press has a result to read, and a rejection says why', () => {
+    const notes = (['human', 'agent'] as const).flatMap((to) =>
+      (['accepted', 'rejected', 'failed'] as const).map((result) => controlResultNote(to, result)));
+    for (const note of notes) assert.ok(note.length > 0);
+    assert.match(controlResultNote('human', 'rejected'), /está pagando/);
+    assert.match(controlResultNote('agent', 'rejected'), /falta un código/);
+    assert.notEqual(controlResultNote('human', 'accepted'), controlResultNote('human', 'rejected'));
+  });
+
+  it('the order page polls control, and neither page has a second button for the hand-back', () => {
     const page = readFileSync(new URL('../../app/admin-portal/orders/[id]/page.tsx', import.meta.url), 'utf8');
+    const consolePage = readFileSync(new URL('../../app/admin-portal/console/page.tsx', import.meta.url), 'utf8');
     assert.match(page, /data-testid="admin-control-badge"/);
-    assert.match(page, /data-testid="admin-take-control"/);
-    assert.match(page, /data-testid="admin-hand-back"/);
+    assert.match(page, /data-testid="admin-control-result"/);
     assert.match(page, /\/control/);
     assert.match(page, /setInterval\([\s\S]*?,\s*2000\)/);
     assert.match(page, /return \(\) => \{[\s\S]*clearInterval/);
-    assert.match(page, /Continuar/);
+    for (const source of [page, consolePage]) {
+      assert.doesNotMatch(source, /Continuar/);
+      assert.doesNotMatch(source, /\/resume/);
+    }
+    assert.match(consolePage, /Abrir navegador/);
     const badgeAt = page.indexOf('admin-control-badge');
     const frameAt = page.indexOf('admin-coto-viewer');
     assert.ok(badgeAt >= 0 && frameAt > badgeAt);

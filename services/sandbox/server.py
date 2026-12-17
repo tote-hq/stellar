@@ -199,13 +199,15 @@ def auth(authorization: str = Header(default="")) -> None:
 
 
 def view(job: dict) -> dict:
-    from coto_control import control_state
+    from coto_control import control_state, control_view
     from coto_real import public_job
 
     from obs import public_events
 
     shown = public_job(job)
     shown["control"] = control_state(job)
+    # The admin route turns this into "mine" or "another operator's".
+    shown["holder"] = control_view(job)["holder"]
     shown["events"] = public_events(job)
     return shown
 
@@ -509,7 +511,7 @@ async def resume(job_id: str, admin: str | None = None, authorization: str = Hea
 
     if admin is not None and _ADMIN_STAMP.fullmatch(admin) is None:
         raise HTTPException(422, "invalid admin")
-    result = request_resume(jobs.get(job_id))
+    result = request_resume(jobs.get(job_id), admin)
     who = admin if admin else "unknown"
     print(f"viewer=resume job={job_id} admin={who} result={result}", flush=True)
     return {"result": result}

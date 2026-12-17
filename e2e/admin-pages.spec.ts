@@ -161,7 +161,10 @@ test('PB-05 the Coto screen opens above the timeline, in view', async ({ page })
     const json = (body: unknown) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     if (path === '/api/admin/session') return json({ csrf: 'e2e-csrf' });
-    if (path.endsWith('/control')) return json({ control: 'human', phase: 'needs_human' });
+    if (path.endsWith('/control')) {
+      if (route.request().method() === 'POST') return json({ result: 'rejected', control: 'human', phase: 'needs_human', mine: null });
+      return json({ control: 'human', phase: 'needs_human', mine: null });
+    }
     if (path.endsWith('/viewer')) return json({ url: viewer, jobId: 'job-1', ticket: 'e2e-ticket' });
     if (path.endsWith('/events')) {
       return json({
@@ -182,6 +185,38 @@ test('PB-05 the Coto screen opens above the timeline, in view', async ({ page })
   await expect(screen).toBeInViewport({ ratio: 0.95 });
   const top = (await screen.boundingBox())!.y;
   expect(top).toBeLessThan((await page.getByTestId('admin-order-timeline').boundingBox())!.y);
+});
+
+test('OC-07 the order page has one control button and shows what a press did', async ({ page }) => {
+  let held = false;
+  await page.route('**/api/admin/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const json = (body: unknown) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    if (path === '/api/admin/session') return json({ csrf: 'e2e-csrf' });
+    if (path.endsWith('/control')) {
+      if (route.request().method() === 'GET') {
+        return json(held ? { control: 'human', phase: 'needs_human', mine: true } : { control: 'agent', phase: 'shop', mine: null });
+      }
+      const to = (route.request().postDataJSON() as { to: string }).to;
+      if (to === 'agent') return json({ result: 'rejected', control: 'human', phase: 'needs_human', mine: true });
+      held = true;
+      return json({ result: 'accepted', control: 'human', phase: 'needs_human', mine: true });
+    }
+    if (path.endsWith('/events')) return json({ replayUrl: null, events: [] });
+    return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
+  });
+  await signIn(page);
+  await page.goto(`${ORIGIN}/orders/${SAMPLE_ORDER}`);
+  const plate = page.getByRole('region', { name: 'Control de la compra' });
+  await expect(plate.getByRole('button')).toHaveText(['Tomar control']);
+  await expect(page.getByRole('button', { name: 'Continuar' })).toHaveCount(0);
+  await plate.getByRole('button').click();
+  await expect(page.getByTestId('admin-control-badge')).toHaveText('Tenés el control');
+  await expect(page.getByTestId('admin-control-result')).toHaveText('Listo, tenés el control.');
+  await expect(plate.getByRole('button')).toHaveText(['Devolver al agente']);
+  await plate.getByRole('button').click();
+  await expect(page.getByTestId('admin-control-result')).toContainText('todavía no puede seguir');
 });
 
 test('AP-13 the order page shows the timeline and the replay link', async ({ page }) => {

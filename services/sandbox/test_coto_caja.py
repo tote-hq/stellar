@@ -20,8 +20,7 @@ _HAPPY = [
     ("count", "input[name=forp]:checked"),
     ("scroll", "app-cuantica-checkout-main"),
     ("click", "Siguiente"),
-    ("wait", "app-payment-plan-info select"),
-    ("index", "app-payment-plan-info select"),
+    ("plan", "read"),
     ("scroll", "app-cuantica-checkout-main"),
     ("click", "Siguiente"),
     ("wait", "#securityCodeField"),
@@ -123,6 +122,9 @@ class Loc:
         self.page.forbid("evaluate", self.selector)
         return None
 
+    def nth(self, _index):
+        return self
+
     def locator(self, selector):
         return _Controls(self.page, self.selector, selector)
 
@@ -148,7 +150,8 @@ class Loc:
             self.page.edits.append((self.selector, index))
             return None
         self.page.selects.append(index)
-        self.page.cuotas_index = index
+        if not self.page.select_ignored:
+            self.page.cuotas_index = index
         self.page.events.append(("select", self.selector, index))
         return None
 
@@ -285,6 +288,16 @@ class Page:
         self.summary_in_main = False
         self.scroll_raises = False
         self.next_count_raises = False
+        self.select_ignored = False
+        self.plan_at = 0
+        self.plans = ["1 pagos de 2474 (CFT: 0 - TEA: 0 - Total: $ 2.474,00)", "3 pagos de 900", "6 pagos de 500"]
+        self.summary = "Resumen de compra Subtotal $ 2.474,00 Total $ 2.474,00"
+
+    async def evaluate(self, script):
+        self.events.append(("plan", "read"))
+        shown = self.step == "cuotas" and self.cuotas_visible
+        chosen = [{"text": self.plans[self.cuotas_index], "at": self.plan_at}] if shown else []
+        return {"roots": 1, "selects": 1, "shown": shown, "chosen": chosen, "summary": self.summary}
 
     def step_controls(self):
         """(where, tag, label, step) in DOM order. delivery-way sits inside the checkout main."""
@@ -481,8 +494,16 @@ class CotoCajaTest(unittest.TestCase):
         self.assertFalse([e for e in page.events if e[0] == "goto"])
         self.assertEqual(page.clicks, [])
 
-    def test_resume_before_the_code_walks_from_the_start(self):
+    def test_resume_off_the_checkout_walks_from_the_start(self):
         page = Page()
+        page.step = "away"
+        goto = page.goto
+
+        async def back(url, wait_until=None):
+            await goto(url)
+            page.step = "entrega"
+
+        page.goto = back
         out = asyncio.run(advance_to_cvv(page, "pickup", resume=True))
         self.assertEqual(out, {"ok": True, "at": "cvv"})
         self.assertTrue([e for e in page.events if e[0] == "goto"])
@@ -593,7 +614,7 @@ class CotoCajaTest(unittest.TestCase):
         with redirect_stdout(buf):
             out = _run(page)
         self.assertEqual(out, {"needs_human": True, "reason": "caja_step_timeout", "step": "pago"})
-        self.assertEqual(buf.getvalue().strip(), "caja step=pago next=1")
+        self.assertEqual(buf.getvalue().strip(), "caja step=pago next=1 why=next_stuck")
         self.assertEqual(page.forbidden, [])
 
         page = Page()
@@ -603,7 +624,89 @@ class CotoCajaTest(unittest.TestCase):
         with redirect_stdout(buf):
             out = _run(page)
         self.assertEqual(out, {"needs_human": True, "reason": "caja_step_timeout", "step": "cuotas"})
-        self.assertEqual(buf.getvalue().strip(), "caja step=cuotas next=?")
+        self.assertEqual(buf.getvalue().strip(), "caja step=cuotas next=? why=next_stuck")
+
+    # tote-hq/changuito-tasks#285
+    def _stopped(self, page):
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            out = _run(page)
+        self.assertEqual(out, {"needs_human": True, "reason": "caja_step_timeout", "step": "cuotas"})
+        self.assertNotIn("Confirmar Pago", page.clicks)
+        self.assertEqual(page.forbidden, [])
+        return buf.getvalue().strip()
+
+    def test_oc_05_each_installments_stop_names_its_cause(self):
+        page = Page(cuotas_visible=False)
+        self.assertIn("why=plan_empty roots=1 selects=1 shown=False", self._stopped(page))
+        page = Page(cuotas_index=1)
+        page.select_ignored = True
+        self.assertTrue(self._stopped(page).endswith("why=not_one_payment"))
+        page = Page(cuotas_index=1)
+        page.plan_at = -1
+        self.assertTrue(self._stopped(page).endswith("why=not_one_payment"))
+        self.assertEqual(page.selects, [])
+        page = Page()
+        page.plans[0] = "1 pagos de 3000 (CFT: 20 - TEA: 20 - Total: $ 3.000,00)"
+        self.assertTrue(self._stopped(page).endswith("why=total_differs"))
+
+    def test_oc_05_a_home_order_total_holds_the_shipping(self):
+        page = Page(step_text=_HOME)
+        page.summary = "Subtotal $ 2.474,00 Envío $ 3.990,00 Total $ 6.464,00"
+        self.assertEqual(_run(page, "home"), {"ok": True, "at": "cvv"})
+
+    def test_oc_05_a_plan_drawn_as_text_goes_on(self):
+        page = Page()
+        page.plan_at = -1
+        self.assertEqual(_run(page), {"ok": True, "at": "cvv"})
+
+    def test_oc_04_resume_goes_on_from_the_step_on_screen(self):
+        for step, presses in (("entrega", 3), ("pago", 2), ("cuotas", 1)):
+            with self.subTest(step=step):
+                page = Page()
+                page.step = step
+                out = asyncio.run(advance_to_cvv(page, "pickup", resume=True))
+                self.assertEqual(out, {"ok": True, "at": "cvv"})
+                self.assertFalse([e for e in page.events if e[0] == "goto"])
+                self.assertEqual(page.clicks, ["Siguiente"] * presses)
+
+    def test_oc_04_a_takeover_in_the_walk_resumes_without_a_reload(self):
+        from coto_live import LiveCotoDriver
+
+        page = Page()
+        driver = LiveCotoDriver(page, "ops-user", "ops-secret")
+        driver._fulfillment = "pickup"
+
+        async def go():
+            hang = asyncio.Event()
+            page.goto_real = page.goto
+
+            async def goto(url, wait_until=None):
+                await page.goto_real(url)
+                await hang.wait()
+
+            page.goto = goto
+            task = asyncio.create_task(driver.checkout())
+            await asyncio.sleep(0.01)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            page.goto = page.goto_real
+            page.step = "cuotas"
+            page.picker_count = 1
+
+            async def no_code():
+                return False
+
+            driver._cvv_visible = no_code
+            self.assertEqual(await driver.poll("checkout"), {"waiting": True})
+            page.events.clear()
+            return await driver.checkout()
+
+        self.assertEqual(asyncio.run(go()), {"ok": True})
+        self.assertFalse([e for e in page.events if e[0] == "goto"])
 
 class _GotoTimesOut(Page):
     async def goto(self, url, wait_until=None):

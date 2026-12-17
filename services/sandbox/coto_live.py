@@ -1101,6 +1101,10 @@ class LiveCotoDriver:
 
     async def checkout(self) -> dict:
         resume = getattr(self, "_caja_stop", None) is not None
+        if not resume:
+            # A takeover cancels the walk. The rerun then goes on from the
+            # step the person left, and the poll leaves the page alone.
+            self._caja_stop = "running"
         result = await advance_to_cvv(self.page, self._fulfillment, resume=resume)
         if result.get("ok"):
             self._caja_stop = None
@@ -1209,6 +1213,9 @@ class LiveCotoDriver:
             return await field.count() > 0 and await field.first.is_visible()
         except Exception:
             return False
+
+    async def code_on_screen(self) -> bool:
+        return await self._cvv_visible()
 
     async def poll(self, where: str | None = None) -> dict:
         # A card challenge is sealed: the wait must not read the page (R3).

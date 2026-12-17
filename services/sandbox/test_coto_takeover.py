@@ -318,3 +318,113 @@ class EmptyCartHandbackTest(unittest.TestCase):
         self.assertEqual(out["phase"], "empty_cart")
         self.assertEqual(out["result"]["code"], "needs_human_timeout")
         self.assertNotEqual(out["result"]["payment"], "placed")
+
+
+class _LiveAnswers(_Ok):
+    """One slow phase, with the answers the live driver gives: no page is a "takeover"."""
+
+    def __init__(self, phase, *, polled=None, code=False):
+        self.slow = phase
+        self.polled = polled or {"cleared": True}
+        self.code = code
+        self.calls = {}
+        self.polls = []
+
+    async def _step(self, name):
+        self.calls[name] = self.calls.get(name, 0) + 1
+        if name == self.slow and self.calls[name] == 1:
+            await asyncio.sleep(30)
+        return {"ok": True}
+
+    async def login(self):
+        return await self._step("login")
+
+    async def delivery(self, _address):
+        return await self._step("delivery")
+
+    async def empty_cart(self):
+        return await self._step("empty_cart")
+
+    async def shop(self, _items):
+        return await self._step("shop")
+
+    async def checkout(self):
+        return await self._step("checkout")
+
+    async def classify(self):
+        return "unknown"
+
+    async def code_on_screen(self):
+        return self.code
+
+    async def poll(self, where=None):
+        self.polls.append(where)
+        return dict(self.polled)
+
+
+class HeldControlTest(unittest.TestCase):
+    # tote-hq/changuito-tasks#285
+    PHASES = ("login", "delivery", "empty_cart", "shop", "checkout")
+
+    def _take(self, driver, after):
+        from coto_control import request_takeover
+
+        job = _job()
+
+        async def sleep(_seconds):
+            await asyncio.sleep(0.002)
+
+        async def go():
+            run = asyncio.create_task(run_coto_real(
+                job, driver, now_ms=lambda: int(time.time() * 1000), sleep=sleep, log=lambda _line: None,
+            ))
+            try:
+                while driver.calls.get(driver.slow, 0) == 0 and not run.done():
+                    await asyncio.sleep(0.005)
+                self.assertEqual(request_takeover(job, "abcdef012345"), "accepted")
+                while job.get("phase") != "needs_human" and not run.done():
+                    await asyncio.sleep(0.005)
+                await asyncio.sleep(0.05)
+                return await after(job, run)
+            finally:
+                run.cancel()
+                await asyncio.gather(run, return_exceptions=True)
+
+        return asyncio.run(go())
+
+    def test_oc_01_a_page_that_looks_finished_does_not_take_control_back(self):
+        for phase in self.PHASES:
+            with self.subTest(phase=phase):
+                driver = _LiveAnswers(phase)
+
+                async def after(job, _run_task):
+                    self.assertEqual(job["phase"], "needs_human")
+
+                self._take(driver, after)
+                self.assertEqual(driver.calls[phase], 1)
+                self.assertEqual(driver.polls, [])
+
+    def test_oc_02_one_hand_back_runs_the_phase_again(self):
+        from coto_control import request_handback
+
+        for phase in self.PHASES:
+            with self.subTest(phase=phase):
+                driver = _LiveAnswers(phase, polled={"waiting": True})
+
+                async def after(job, run):
+                    self.assertEqual(request_handback(job, "abcdef012345"), "accepted")
+                    await asyncio.wait({run}, timeout=2)
+                    return run.done()
+
+                self.assertTrue(self._take(driver, after))
+                self.assertEqual(driver.calls[phase], 2)
+
+    def test_the_card_code_moves_a_held_checkout_to_the_payment_stop(self):
+        driver = _LiveAnswers("checkout", code=True)
+
+        async def after(_job, run):
+            await asyncio.wait({run}, timeout=2)
+            return run.done()
+
+        self.assertTrue(self._take(driver, after))
+        self.assertEqual(driver.calls["checkout"], 2)
